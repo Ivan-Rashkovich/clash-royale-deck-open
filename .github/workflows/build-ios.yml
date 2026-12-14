@@ -1,0 +1,87 @@
+name: Build iOS IPA (CR Deck Open)
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build CRDeckOpen-Full.ipa (PiP + ReplayKit auto-scan)
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          rm -rf CRDeckOpen.xcodeproj build/full
+          xcodegen generate --spec project.yml
+          xcodebuild \
+            -project CRDeckOpen.xcodeproj \
+            -scheme CRDeckOpen \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/full/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+          mkdir -p build/full/Payload dist
+          cp -R build/full/DerivedData/Build/Products/Release-iphoneos/CRDeckOpen.app build/full/Payload/
+          (cd build/full && zip -qry ../dist/CRDeckOpen-Full.ipa Payload)
+          ls -lh dist/CRDeckOpen-Full.ipa
+
+      - name: Build CRDeckOpen-Lite.ipa (PiP only, 1 App ID for free Apple ID)
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          rm -rf CRDeckOpen.xcodeproj build/lite
+          xcodegen generate --spec project-lite.yml
+          xcodebuild \
+            -project CRDeckOpen.xcodeproj \
+            -scheme CRDeckOpen \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/lite/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+          mkdir -p build/lite/Payload dist
+          cp -R build/lite/DerivedData/Build/Products/Release-iphoneos/CRDeckOpen.app build/lite/Payload/
+          (cd build/lite && zip -qry ../dist/CRDeckOpen-Lite.ipa Payload)
+          ls -lh dist/CRDeckOpen-Lite.ipa
+
+      - name: Upload IPA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CRDeckOpen-iOS-IPAs
+          path: |
+            ios/dist/CRDeckOpen-Full.ipa
+            ios/dist/CRDeckOpen-Lite.ipa
+          retention-days: 30
+
+      - name: Attach IPAs to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ios/dist/CRDeckOpen-Full.ipa
+            ios/dist/CRDeckOpen-Lite.ipa

@@ -1,0 +1,393 @@
+import AVFoundation
+import AVKit
+import Combine
+import CoreMedia
+import CoreVideo
+import UIKit
+
+/// UIView backed directly by AVSampleBufferDisplayLayer so Apple PiP stays mounted and crisp.
+final class SampleBufferHostView: UIView {
+    override class var layerClass: AnyClass {
+        AVSampleBufferDisplayLayer.self
+    }
+
+    var displayLayer: AVSampleBufferDisplayLayer {
+        layer as! AVSampleBufferDisplayLayer
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(red: 10/255, green: 12/255, blue: 18/255, alpha: 1)
+        displayLayer.videoGravity = .resizeAspect
+        setupTimebase()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupTimebase() {
+        var tb: CMTimebase?
+        if CMTimebaseCreateWithSourceClock(
+            allocator: kCFAllocatorDefault,
+            sourceClock: CMClockGetHostTimeClock(),
+            timebaseOut: &tb
+        ) == noErr, let timebase = tb {
+            CMTimebaseSetTime(timebase, time: CMClockGetTime(CMClockGetHostTimeClock()))
+            CMTimebaseSetRate(timebase, rate: 1.0)
+            displayLayer.controlTimebase = timebase
+        }
+    }
+}
+
+/// Manages native iOS Picture-in-Picture (AVSampleBufferDisplayLayer) WITHOUT muting Clash Royale,
+/// plus a lightweight SSE listener to receive 16:9 PNG deck cards from our open-source server.
+@MainActor
+final class PiPDeckController: NSObject, ObservableObject {
+    @Published var isPiPActive: Bool = false
+    @Published var isConnected: Bool = false
+    @Published var statusText: String = "Не подключено — вставь ключ из @open_deck_bot"
+    @Published var currentImage: UIImage?
+    @Published var serverURL: String = SharedConfig.serverURL
+    @Published var userToken: String = SharedConfig.userToken
+
+    let hostView = SampleBufferHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+
+    private var pipController: AVPictureInPictureController?
+    private var sseTask: Task<Void, Never>?
+    private var keepAliveTimer: Timer?
+    private var lastRenderedImage: UIImage?
+
+    override init() {
+        super.init()
+        configureAudioSession()
+        setupPiP()
+        renderPlaceholder(title: "CR Deck Open", subtitle: SharedConfig.isConfigured ? "Подключаюсь к серверу…" : "Подключи бота в настройках")
+        if SharedConfig.isConfigured {
+            connect()
+        }
+    }
+
+    /// Critical: `.playback` + `.mixWithOthers` lets iOS run PiP while Clash Royale keeps 100% sound!
+    private func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            statusText = "AudioSession: \(error.localizedDescription)"
+        }
+    }
+
+    private func setupPiP() {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            statusText = "PiP не поддерживается на этом устройстве"
+            return
+        }
+        let source = AVPictureInPictureController.ContentSource(
+            sampleBufferDisplayLayer: hostView.displayLayer,
+            playbackDelegate: self
+        )
+        let controller = AVPictureInPictureController(contentSource: source)
+        controller.delegate = self
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.requiresLinearPlayback = true
+        pipController = controller
+    }
+
+    func applyConnection(server: String, token: String) {
+        SharedConfig.serverURL = server
+        SharedConfig.userToken = token
+        serverURL = SharedConfig.serverURL
+        userToken = SharedConfig.userToken
+        connect()
+    }
+
+    func applyConnectString(_ raw: String) -> Bool {
+        guard SharedConfig.applyConnectString(raw) else { return false }
+        serverURL = SharedConfig.serverURL
+        userToken = SharedConfig.userToken
+        connect()
+        return true
+    }
+
+    func togglePiP() {
+        configureAudioSession()
+        if let img = lastRenderedImage {
+            enqueueImage(img)
+        }
+        guard let pip = pipController else {
+            statusText = "PiP контроллер не готов"
+            return
+        }
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        } else {
+            pip.startPictureInPicture()
+        }
+    }
+
+    func connect() {
+        sseTask?.cancel()
+        guard SharedConfig.isConfigured else {
+            isConnected = false
+            statusText = "Вставь ключ подключения из @open_deck_bot"
+            return
+        }
+
+        statusText = "Подключаюсь к серверу…"
+        let base = SharedConfig.serverURL
+        let token = SharedConfig.userToken
+
+        sseTask = Task { [weak self] in
+            guard let self else { return }
+            await self.fetchLatestDeckPNG(base: base, token: token)
+
+            while !Task.isCancelled {
+                do {
+                    guard let url = URL(string: "\(base)/api/v1/client/events?token=\(token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token)") else {
+                        self.statusText = "Неверный адрес сервера"
+                        return
+                    }
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 300
+                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+
+                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+                    guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                        self.isConnected = false
+                        self.statusText = "Сервер отклонил токен (проверь ключ из бота)"
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        continue
+                    }
+
+                    self.isConnected = true
+                    self.statusText = "Онлайн • Нажми «Открыть окошко» и заходи в КР"
+
+                    var currentEvent = ""
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        if line.hasPrefix("event:") {
+                            currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                        } else if line.hasPrefix("data:") {
+                            if currentEvent == "deck" || currentEvent == "ready" {
+                                await self.fetchLatestDeckPNG(base: base, token: token)
+                            }
+                            currentEvent = ""
+                        }
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        self.isConnected = false
+                        self.statusText = "Переподключение к серверу…"
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    }
+                }
+            }
+        }
+
+        startKeepAlive()
+    }
+
+    func sendTestFrame() {
+        guard SharedConfig.isConfigured else { return }
+        let base = SharedConfig.serverURL
+        let token = SharedConfig.userToken
+        Task {
+            guard let url = URL(string: "\(base)/api/v1/client/test?token=\(token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token)") else { return }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            _ = try? await URLSession.shared.data(for: req)
+        }
+    }
+
+    private func fetchLatestDeckPNG(base: String, token: String) async {
+        guard let url = URL(string: "\(base)/api/v1/client/deck.png?token=\(token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token)&_=\(Int(Date().timeIntervalSince1970))") else {
+            return
+        }
+        do {
+            let (data, resp) = try await URLSession.shared.data(from: url)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let image = UIImage(data: data) else {
+                return
+            }
+            currentImage = image
+            lastRenderedImage = image
+            enqueueImage(image)
+        } catch {
+            // Transient network error; SSE reconnect will retry
+        }
+    }
+
+    private func startKeepAlive() {
+        keepAliveTimer?.invalidate()
+        keepAliveTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let img = self.lastRenderedImage else { return }
+                if self.hostView.displayLayer.status == .failed {
+                    self.hostView.displayLayer.flush()
+                }
+                if self.isPiPActive {
+                    self.enqueueImage(img)
+                }
+            }
+        }
+    }
+
+    private func renderPlaceholder(title: String, subtitle: String) {
+        let size = CGSize(width: 960, height: 540)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let img = renderer.image { ctx in
+            UIColor(red: 10/255, green: 12/255, blue: 18/255, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+
+            let cardRect = CGRect(x: 28, y: 28, width: size.width - 56, height: size.height - 56)
+            let path = UIBezierPath(roundedRect: cardRect, cornerRadius: 24)
+            UIColor(red: 18/255, green: 22/255, blue: 32/255, alpha: 1).setFill()
+            path.fill()
+            UIColor(red: 52/255, green: 64/255, blue: 88/255, alpha: 1).setStroke()
+            path.lineWidth = 3
+            path.stroke()
+
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 44, weight: .bold),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: para
+            ]
+            let subAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 26, weight: .medium),
+                .foregroundColor: UIColor(white: 0.72, alpha: 1),
+                .paragraphStyle: para
+            ]
+            (title as NSString).draw(in: CGRect(x: 60, y: 190, width: size.width - 120, height: 64), withAttributes: titleAttrs)
+            (subtitle as NSString).draw(in: CGRect(x: 60, y: 274, width: size.width - 120, height: 80), withAttributes: subAttrs)
+        }
+        currentImage = img
+        lastRenderedImage = img
+        enqueueImage(img)
+    }
+
+    private func enqueueImage(_ image: UIImage) {
+        guard let sampleBuffer = Self.makeSampleBuffer(from: image) else { return }
+        let layer = hostView.displayLayer
+        if layer.status == .failed {
+            layer.flush()
+        }
+        layer.enqueue(sampleBuffer)
+    }
+
+    private static func makeSampleBuffer(from image: UIImage) -> CMSampleBuffer? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width
+        let height = cgImage.height
+
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:]
+        ]
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            attrs as CFDictionary,
+            &pixelBuffer
+        )
+        guard status == kCVReturnSuccess, let buffer = pixelBuffer else { return nil }
+
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+
+        guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let ctx = CGContext(
+            data: baseAddress,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var formatDesc: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: buffer,
+            formatDescriptionOut: &formatDesc
+        ) == noErr, let desc = formatDesc else { return nil }
+
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 2),
+            presentationTimeStamp: now,
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: buffer,
+            formatDescription: desc,
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        ) == noErr, let sb = sampleBuffer else { return nil }
+
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) as? [NSMutableDictionary],
+           let dict = attachments.first {
+            dict[kCMSampleAttachmentKey_DisplayImmediately as String] = true
+        }
+        return sb
+    }
+}
+
+extension PiPDeckController: AVPictureInPictureControllerDelegate {
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in
+            self.isPiPActive = true
+            self.statusText = "Окошко активно • Заходи в Clash Royale!"
+            if let img = self.lastRenderedImage {
+                self.enqueueImage(img)
+            }
+        }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in
+            self.isPiPActive = false
+            self.statusText = self.isConnected ? "Окошко закрыто • Онлайн" : "Окошко закрыто"
+        }
+    }
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        Task { @MainActor in
+            self.isPiPActive = false
+            self.statusText = "Ошибка PiP: \(error.localizedDescription)"
+        }
+    }
+}
+
+extension PiPDeckController: AVPictureInPictureSampleBufferPlaybackDelegate {
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
+
+    nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {
+        CMTimeRange(start: .zero, duration: .positiveInfinity)
+    }
+
+    nonisolated func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool {
+        false
+    }
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
+        completionHandler()
+    }
+}

@@ -1,0 +1,11 @@
+services:
+  bot:
+    build: .
+    container_name: cr-deck-open
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${API_PORT:-8080}:8080"
+    volumes:
+      - ./data:/app/data

@@ -1,0 +1,40 @@
+# Secrets & local config
+.env
+.env.local
+.env.*.local
+AGENTS.md
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# Runtime data & caches
+data/
+logs/
+*.db
+*.sqlite3
+
+# Test screenshots (keep private / avoid bloating repo)
+samples/
+*.log
+
+# iOS generated project & build outputs
+ios/CRDeckOpen.xcodeproj/
+ios/build/
+ios/dist/
+*.ipa
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
