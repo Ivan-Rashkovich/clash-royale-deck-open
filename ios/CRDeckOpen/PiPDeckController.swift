@@ -40,6 +40,12 @@ final class SampleBufferHostView: UIView {
     }
 }
 
+struct PendingServerConnection: Identifiable {
+    let id = UUID()
+    let server: String
+    let token: String
+}
+
 /// Manages native iOS Picture-in-Picture (AVSampleBufferDisplayLayer) WITHOUT muting Clash Royale,
 /// plus a lightweight SSE listener to receive 16:9 PNG deck cards from our open-source server.
 @MainActor
@@ -50,6 +56,7 @@ final class PiPDeckController: NSObject, ObservableObject {
     @Published var currentImage: UIImage?
     @Published var serverURL: String = SharedConfig.serverURL
     @Published var userToken: String = SharedConfig.userToken
+    @Published var pendingConnection: PendingServerConnection?
 
     let hostView = SampleBufferHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
 
@@ -96,19 +103,36 @@ final class PiPDeckController: NSObject, ObservableObject {
     }
 
     func applyConnection(server: String, token: String) {
+        guard SharedConfig.isAllowedServerURL(server) else {
+            statusText = "Разрешён только HTTPS (или локальный Wi-Fi)"
+            return
+        }
         SharedConfig.serverURL = server
         SharedConfig.userToken = token
         serverURL = SharedConfig.serverURL
         userToken = SharedConfig.userToken
+        pendingConnection = nil
         connect()
     }
 
-    func applyConnectString(_ raw: String) -> Bool {
-        guard SharedConfig.applyConnectString(raw) else { return false }
-        serverURL = SharedConfig.serverURL
-        userToken = SharedConfig.userToken
-        connect()
+    /// Anti-phishing: always confirm server domain before switching servers via deep link or clipboard.
+    func requestConnectString(_ raw: String) -> Bool {
+        guard let parsed = SharedConfig.parseConnectString(raw) else { return false }
+        if !serverURL.isEmpty && serverURL == parsed.server {
+            applyConnection(server: parsed.server, token: parsed.token)
+        } else {
+            pendingConnection = PendingServerConnection(server: parsed.server, token: parsed.token)
+        }
         return true
+    }
+
+    func confirmPendingConnection() {
+        guard let pending = pendingConnection else { return }
+        applyConnection(server: pending.server, token: pending.token)
+    }
+
+    func cancelPendingConnection() {
+        pendingConnection = nil
     }
 
     func togglePiP() {
@@ -145,13 +169,14 @@ final class PiPDeckController: NSObject, ObservableObject {
 
             while !Task.isCancelled {
                 do {
-                    guard let url = URL(string: "\(base)/api/v1/client/events?token=\(token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token)") else {
+                    guard let url = URL(string: "\(base)/api/v1/client/events") else {
                         self.statusText = "Неверный адрес сервера"
                         return
                     }
                     var req = URLRequest(url: url)
                     req.timeoutInterval = 300
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    req.setValue(token, forHTTPHeaderField: "X-API-Token")
 
                     let (bytes, resp) = try await URLSession.shared.bytes(for: req)
                     guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
@@ -194,19 +219,22 @@ final class PiPDeckController: NSObject, ObservableObject {
         let base = SharedConfig.serverURL
         let token = SharedConfig.userToken
         Task {
-            guard let url = URL(string: "\(base)/api/v1/client/test?token=\(token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token)") else { return }
+            guard let url = URL(string: "\(base)/api/v1/client/test") else { return }
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
+            req.setValue(token, forHTTPHeaderField: "X-API-Token")
             _ = try? await URLSession.shared.data(for: req)
         }
     }
 
     private func fetchLatestDeckPNG(base: String, token: String) async {
-        guard let url = URL(string: "\(base)/api/v1/client/deck.png?token=\(token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token)&_=\(Int(Date().timeIntervalSince1970))") else {
+        guard let url = URL(string: "\(base)/api/v1/client/deck.png?_=\(Int(Date().timeIntervalSince1970))") else {
             return
         }
         do {
-            let (data, resp) = try await URLSession.shared.data(from: url)
+            var req = URLRequest(url: url)
+            req.setValue(token, forHTTPHeaderField: "X-API-Token")
+            let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
                   let image = UIImage(data: data) else {
                 return

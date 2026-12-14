@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import re
@@ -12,10 +13,18 @@ from typing import Any
 import cv2
 import httpx
 import numpy as np
+from PIL import Image
 
 from app.lookup_service import LookupQuery
 
 logger = logging.getLogger(__name__)
+
+# Hard safety limits against image decompression bombs & CPU exhaustion
+MAX_IMAGE_SIDE = 4500
+MAX_IMAGE_PIXELS = 16_000_000
+ALLOWED_IMAGE_FORMATS = {"PNG", "JPEG", "WEBP", "BMP", "MPO", "GIF", "TIFF"}
+MAX_OCR_TEXT_LEN = 64
+_CONTROL_OR_BIDI_RE = re.compile(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
 
 # UI noise strings commonly found near the top of Clash Royale screens
 UI_NOISE_PATTERNS = (
@@ -95,11 +104,45 @@ def _is_no_clan_label(text: str) -> bool:
     return False
 
 
+def _sanitize_ocr_text(text: str) -> str:
+    cleaned = _CONTROL_OR_BIDI_RE.sub("", text).strip()
+    return cleaned[:MAX_OCR_TEXT_LEN]
+
+
 def _decode_image(image_bytes: bytes) -> np.ndarray:
+    # Inspect image header with Pillow BEFORE pixel allocation to block PNG/JPEG decompression bombs.
+    old_max = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as pil_img:
+            fmt = (pil_img.format or "").upper()
+            if fmt not in ALLOWED_IMAGE_FORMATS:
+                raise ValueError("Неподдерживаемый формат изображения")
+            w, h = pil_img.size
+            if w < 16 or h < 16:
+                raise ValueError("Слишком маленькое изображение")
+            if w > MAX_IMAGE_SIDE or h > MAX_IMAGE_SIDE or (w * h) > MAX_IMAGE_PIXELS:
+                raise ValueError("Слишком большое разрешение изображения")
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Слишком большое разрешение изображения") from exc
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Файл не является корректным изображением") from exc
+    finally:
+        Image.MAX_IMAGE_PIXELS = old_max
+
     arr = np.frombuffer(image_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError("Не удалось декодировать изображение")
+
+    # Downscale oversized screenshots gently to protect CPU while keeping HUD text sharp
+    h, w = img.shape[:2]
+    max_side = max(h, w)
+    if max_side > 2400:
+        scale = 2400.0 / max_side
+        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     return img
 
 
@@ -228,12 +271,12 @@ def _parse_rapidocr_v3(
     )
 
     return OCRResult(
-        player_name=player_name,
-        clan_name=clan_name,
+        player_name=_sanitize_ocr_text(player_name) if player_name else None,
+        clan_name=_sanitize_ocr_text(clan_name) if clan_name else None,
         trophies=None,
         is_clanless=is_clanless,
         confidence=avg_conf,
-        raw_lines=raw_lines,
+        raw_lines=[_sanitize_ocr_text(x) for x in raw_lines[:10]],
         provider=provider,
     )
 

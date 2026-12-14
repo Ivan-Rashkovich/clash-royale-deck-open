@@ -1,6 +1,7 @@
 """Telegram bot interface built with aiogram 3."""
 from __future__ import annotations
 
+import html
 import logging
 from io import BytesIO
 from urllib.parse import quote
@@ -191,12 +192,15 @@ def build_dispatcher(
         link = _app_connect_link(user_token)
         return (
             "<b>🍎 Установка на iPhone через сертификат (без ПК, за 15 секунд)</b>\n\n"
-            "Если на твоём iPhone уже есть сертификат / <b>ESign</b> / <b>KSign</b> / <b>Scarlet</b> / <b>TrollStore</b>:\n\n"
-            "<b>Шаг 1.</b> Скачай файл <code>CRDeckOpen-Full.ipa</code> и нажми <i>Поделиться → Открыть в ESign / Scarlet</i>.\n"
+            "Если на твоём iPhone уже есть свой сертификат / <b>ESign</b> / <b>KSign</b> / <b>Scarlet</b> / <b>TrollStore</b>:\n\n"
+            "<b>Шаг 1.</b> Скачай официальный файл <code>CRDeckOpen-Full.ipa</code> (проверяй хэш <code>SHA256SUMS.txt</code> в релизе) и нажми <i>Поделиться → Открыть в ESign / Scarlet</i>.\n"
             "<b>Шаг 2.</b> Подпиши и установи приложение.\n"
             "<b>Шаг 3.</b> Нажми кнопку <b>«📋 Скопировать ключ подключения»</b> ниже, открой <b>CR Deck Open</b> и нажми <b>«Вставить из буфера»</b>.\n"
-            "<b>Шаг 4.</b> Внутри приложения нажми <b>«🪟 Открыть окошко»</b> и <b>«🔴 Авто-скан экрана»</b> → заходи в Clash Royale!\n\n"
-            f"Ключ подключения:\n<pre>{link}</pre>"
+            "<b>Шаг 4.</b> Подтверди адрес нашего сервера в приложении, нажми <b>«🪟 Открыть окошко»</b> и <b>«🔴 Авто-скан экрана»</b> → заходи в Clash Royale!\n\n"
+            "🛡 <b>Важно для безопасности:</b> мы <b>никогда</b> не раздаём чужие сертификаты, DNS и <code>.mobileconfig</code> профили. "
+            "Не устанавливай сомнительные MDM/VPN/Root-профили из сторонних каналов! "
+            "Если нет проверенного сертификата — ставь бесплатно через ПК (Sideloadly) или используй «Режим Telegram».\n\n"
+            f"Ключ подключения:\n<pre>{html.escape(link)}</pre>"
         )
 
     def _other_platforms_text(user_token: str) -> str:
@@ -338,9 +342,9 @@ def build_dispatcher(
                     f"⚠️ Ошибка Clash Royale API ({exc.status_code}). Попробуй чуть позже."
                 )
             return
-        except Exception as exc:
+        except Exception:
             logger.exception("Manual lookup failed")
-            await status_msg.edit_text(f"⚠️ Не удалось выполнить поиск: {exc}")
+            await status_msg.edit_text("⚠️ Не удалось выполнить поиск. Попробуй чуть позже.")
             return
 
         if prediction is None:
@@ -410,7 +414,7 @@ def build_dispatcher(
                 if prediction is not None:
                     break
             if prediction is None:
-                seen_name = ocr_res.player_name or "—"
+                seen_name = html.escape(ocr_res.player_name or "—")
                 if ocr_res.is_clanless:
                     await status_msg.edit_text(
                         f"❌ Игрок <code>{seen_name}</code> без клана и пока не попал в нашу базу.\n\n"
@@ -419,7 +423,7 @@ def build_dispatcher(
                         parse_mode="HTML",
                     )
                 else:
-                    seen_clan = ocr_res.clan_name or "—"
+                    seen_clan = html.escape(ocr_res.clan_name or "—")
                     await status_msg.edit_text(
                         f"❌ Игрок не найден по данным со скриншота.\n"
                         f"👀 Прочитано: <code>{seen_name}</code> | Клан: <code>{seen_clan}</code>\n\n"
@@ -442,9 +446,11 @@ def build_dispatcher(
         except ClashRoyaleAPIError as exc:
             logger.error("CR API error on photo: %s", exc)
             await status_msg.edit_text(f"⚠️ Ошибка Clash Royale API ({exc.status_code}).")
-        except Exception as exc:
+        except ValueError as exc:
+            await status_msg.edit_text(f"⚠️ {html.escape(str(exc))}", parse_mode="HTML")
+        except Exception:
             logger.exception("Photo lookup failed")
-            await status_msg.edit_text(f"⚠️ Ошибка при обработке скриншота: {exc}")
+            await status_msg.edit_text("⚠️ Не удалось обработать скриншот. Попробуй отправить другой.")
 
     @router.message(F.text & ~F.text.startswith("/"))
     async def on_plain_text(message: Message) -> None:

@@ -9,7 +9,7 @@ struct CRDeckOpenApp: App {
             ContentView(controller: controller)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
-                    _ = controller.applyConnectString(url.absoluteString)
+                    _ = controller.requestConnectString(url.absoluteString)
                 }
         }
     }

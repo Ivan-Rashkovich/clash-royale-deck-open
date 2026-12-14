@@ -8,6 +8,8 @@ import UIKit
 /// (~10 KB JPEG), checking local pixel-change stability, and uploading to our open-source server.
 final class SampleHandler: RPBroadcastSampleHandler {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let maxSessionDurationSec: CFAbsoluteTime = 90 * 60
+    private var sessionStartTime: CFAbsoluteTime = 0
     private var lastSampleTime: CFAbsoluteTime = 0
     private var lastUploadTime: CFAbsoluteTime = 0
     private var prevSignature: [UInt8]?
@@ -15,6 +17,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var isUploading = false
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        sessionStartTime = CFAbsoluteTimeGetCurrent()
         lastSampleTime = 0
         lastUploadTime = 0
         prevSignature = nil
@@ -26,6 +29,16 @@ final class SampleHandler: RPBroadcastSampleHandler {
         guard sampleBufferType == .video else { return }
 
         let now = CFAbsoluteTimeGetCurrent()
+        // Privacy safeguard: auto-stop screen broadcast after 90 min if left running accidentally
+        if sessionStartTime > 0 && (now - sessionStartTime) > maxSessionDurationSec {
+            let err = NSError(
+                domain: "com.crdeckopen.app.broadcast",
+                code: 0,
+                userInfo: [NSLocalizedDescriptionKey: "Авто-скан остановлен по таймеру безопасности (90 мин)."]
+            )
+            finishBroadcastWithError(err)
+            return
+        }
         guard now - lastSampleTime >= 1.5 else { return }
         lastSampleTime = now
 
@@ -119,8 +132,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
         let base = SharedConfig.serverURL
         let token = SharedConfig.userToken
-        let encTok = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
-        guard let url = URL(string: "\(base)/api/v1/lookup?token=\(encTok)&format=json&crop=hud") else {
+        guard SharedConfig.isAllowedServerURL(base),
+              let url = URL(string: "\(base)/api/v1/lookup?format=json&crop=hud") else {
             return
         }
 
@@ -131,6 +144,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         req.httpMethod = "POST"
         req.timeoutInterval = 12
         req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        req.setValue(token, forHTTPHeaderField: "X-API-Token")
         req.httpBody = jpeg
 
         URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in

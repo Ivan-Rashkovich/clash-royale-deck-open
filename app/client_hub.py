@@ -8,11 +8,14 @@ from __future__ import annotations
 import asyncio
 import io
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from PIL import Image
 
 from app.deck_renderer import render_overlay_status_image
+
+MAX_SUBSCRIBERS_PER_USER = 3
 
 
 @dataclass
@@ -20,7 +23,7 @@ class _ClientState:
     png_bytes: bytes
     version: int = 0
     updated_at: float = field(default_factory=time.monotonic)
-    subscribers: set[asyncio.Queue[int]] = field(default_factory=set)
+    subscribers: deque[asyncio.Queue[int]] = field(default_factory=deque)
 
 
 class ClientDeckHub:
@@ -47,14 +50,23 @@ class ClientDeckHub:
 
     def subscribe(self, telegram_id: int) -> asyncio.Queue[int]:
         st = self._get_or_create(telegram_id)
+        while len(st.subscribers) >= MAX_SUBSCRIBERS_PER_USER:
+            oldest = st.subscribers.popleft()
+            try:
+                oldest.put_nowait(-1)  # sentinel: displaced by newer connection
+            except asyncio.QueueFull:
+                pass
         q: asyncio.Queue[int] = asyncio.Queue(maxsize=16)
-        st.subscribers.add(q)
+        st.subscribers.append(q)
         return q
 
     def unsubscribe(self, telegram_id: int, q: asyncio.Queue[int]) -> None:
         st = self._states.get(telegram_id)
         if st is not None:
-            st.subscribers.discard(q)
+            try:
+                st.subscribers.remove(q)
+            except ValueError:
+                pass
 
     def push_png(self, telegram_id: int, png_bytes: bytes) -> int:
         st = self._get_or_create(telegram_id)

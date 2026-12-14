@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
 import time
 from typing import Any
@@ -21,6 +22,78 @@ from app.lookup_service import LookupService
 from app.ocr_engine import OCREngine
 
 logger = logging.getLogger(__name__)
+
+MAX_FULL_UPLOAD_BYTES = 8 * 1024 * 1024   # 8 MB for full screenshots
+MAX_HUD_UPLOAD_BYTES = 512 * 1024         # 512 KB for ReplayKit HUD crops
+
+
+class _AuthFailGuard:
+    """Blocks brute-force token guessing per client IP."""
+
+    def __init__(self, max_fails: int = 20, window_sec: float = 60.0) -> None:
+        self.max_fails = max_fails
+        self.window_sec = window_sec
+        self._fails: dict[str, deque[float]] = {}
+
+    def _prune(self, ip: str, now: float) -> deque[float]:
+        q = self._fails.get(ip)
+        if q is None:
+            q = deque()
+            self._fails[ip] = q
+        cutoff = now - self.window_sec
+        while q and q[0] < cutoff:
+            q.popleft()
+        if len(self._fails) > 4096:
+            stale = [k for k, v in self._fails.items() if not v or v[-1] < cutoff]
+            for k in stale:
+                self._fails.pop(k, None)
+        return q
+
+    def is_blocked(self, ip: str) -> bool:
+        now = time.monotonic()
+        return len(self._prune(ip, now)) >= self.max_fails
+
+    def record_failure(self, ip: str) -> None:
+        now = time.monotonic()
+        self._prune(ip, now).append(now)
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[0].strip()[:64]
+    return (request.client.host if request.client else "unknown")[:64]
+
+
+def _extract_token(
+    request: Request,
+    query_token: str | None,
+    x_api_token: str | None = None,
+    x_user_token: str | None = None,
+) -> str:
+    auth = request.headers.get("authorization") or ""
+    bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    return (x_api_token or x_user_token or bearer or query_token or "").strip()
+
+
+async def _read_body_limited(request: Request, max_bytes: int) -> bytes:
+    """Stream request body with a hard byte cap BEFORE loading it all into RAM."""
+    cl = request.headers.get("content-length")
+    if cl:
+        try:
+            if int(cl) > max_bytes:
+                raise HTTPException(status_code=413, detail="Слишком большой файл.")
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail="Слишком большой файл.")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class RateLimiter:
@@ -54,7 +127,39 @@ def create_api_app(
         title="Clash Royale Deck Open API",
         version="1.0.0",
         description="Free open-source Clash Royale deck lookup API for iPhone Shortcuts, Android & PC.",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
+
+    auth_guard = _AuthFailGuard(max_fails=20, window_sec=60.0)
+    test_rate_limiter = RateLimiter(min_interval_sec=1.5)
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
+
+    async def _require_user(
+        request: Request,
+        query_token: str | None,
+        x_api_token: str | None = None,
+        x_user_token: str | None = None,
+    ) -> dict[str, Any]:
+        ip = _client_ip(request)
+        if auth_guard.is_blocked(ip):
+            raise HTTPException(status_code=429, detail="Too many invalid token attempts")
+        tok = _extract_token(request, query_token, x_api_token, x_user_token)
+        if not tok:
+            raise HTTPException(status_code=401, detail="Missing token (use X-API-Token header or ?token=...)")
+        user = await db.get_user_by_token(tok)
+        if user is None:
+            auth_guard.record_failure(ip)
+            raise HTTPException(status_code=403, detail="Invalid token")
+        return user
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -64,11 +169,11 @@ def create_api_app(
     @app.get("/api/v1/client/events")
     async def client_events(
         request: Request,
-        token: str = Query(..., description="Personal user token"),
+        token: str | None = Query(default=None, description="Personal user token"),
+        x_api_token: str | None = Header(default=None),
+        x_user_token: str | None = Header(default=None),
     ) -> StreamingResponse:
-        user = await db.get_user_by_token(token.strip())
-        if user is None:
-            raise HTTPException(status_code=403, detail="Invalid token")
+        user = await _require_user(request, token, x_api_token, x_user_token)
         telegram_id = int(user["telegram_id"])
         q = hub.subscribe(telegram_id)
 
@@ -81,6 +186,8 @@ def create_api_app(
                         break
                     try:
                         new_ver = await asyncio.wait_for(q.get(), timeout=15.0)
+                        if new_ver < 0:
+                            break
                         yield f"event: deck\ndata: {new_ver}\n\n"
                     except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
@@ -99,11 +206,12 @@ def create_api_app(
 
     @app.get("/api/v1/client/deck.png")
     async def client_deck_png(
-        token: str = Query(..., description="Personal user token"),
+        request: Request,
+        token: str | None = Query(default=None, description="Personal user token"),
+        x_api_token: str | None = Header(default=None),
+        x_user_token: str | None = Header(default=None),
     ) -> Response:
-        user = await db.get_user_by_token(token.strip())
-        if user is None:
-            raise HTTPException(status_code=403, detail="Invalid token")
+        user = await _require_user(request, token, x_api_token, x_user_token)
         png, ver = hub.get_latest_png(int(user["telegram_id"]))
         return Response(
             content=png,
@@ -116,16 +224,21 @@ def create_api_app(
 
     @app.post("/api/v1/client/test")
     async def client_test_frame(
-        token: str = Query(..., description="Personal user token"),
+        request: Request,
+        token: str | None = Query(default=None, description="Personal user token"),
+        x_api_token: str | None = Header(default=None),
+        x_user_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         from datetime import datetime
 
-        user = await db.get_user_by_token(token.strip())
-        if user is None:
-            raise HTTPException(status_code=403, detail="Invalid token")
+        user = await _require_user(request, token, x_api_token, x_user_token)
+        telegram_id = int(user["telegram_id"])
+        wait_sec = test_rate_limiter.check(telegram_id)
+        if wait_sec > 0:
+            raise HTTPException(status_code=429, detail=f"Wait {wait_sec}s")
         now_str = datetime.now().strftime("%H:%M:%S")
         ver = hub.push_status(
-            int(user["telegram_id"]),
+            telegram_id,
             title=f"Окошко подключено! ({now_str})",
             subtitle="Зайди в Clash Royale — колода появится здесь",
             accent=(126, 231, 135),
@@ -168,16 +281,10 @@ def create_api_app(
             default=None,
             description="Auto: suppresses Telegram push while native overlay app is connected",
         ),
+        x_api_token: str | None = Header(default=None),
         x_user_token: str | None = Header(default=None),
     ):
-        user_token = (x_user_token or token or "").strip()
-        if not user_token:
-            raise HTTPException(status_code=401, detail="Missing token (use ?token=... or X-User-Token)")
-
-        user = await db.get_user_by_token(user_token)
-        if user is None:
-            raise HTTPException(status_code=403, detail="Invalid user token. Get a new one in /setup")
-
+        user = await _require_user(request, token, x_api_token, x_user_token)
         telegram_id = int(user["telegram_id"])
         should_send_tg = (not hub.is_connected(telegram_id)) if send_tg is None else send_tg
 
@@ -188,17 +295,35 @@ def create_api_app(
                 return PlainTextResponse(msg, status_code=429)
             raise HTTPException(status_code=429, detail=msg)
 
+        max_bytes = MAX_HUD_UPLOAD_BYTES if crop == "hud" else MAX_FULL_UPLOAD_BYTES
+
         # Support BOTH multipart/form-data (file upload) AND raw binary image body (iOS Shortcuts native File body)
         content_type = (request.headers.get("content-type") or "").lower()
         image_bytes: bytes = b""
         if "multipart/form-data" in content_type:
+            cl = request.headers.get("content-length")
+            if cl:
+                try:
+                    if int(cl) > max_bytes + 65536:
+                        msg = "Слишком большой файл."
+                        if fmt == "text":
+                            return PlainTextResponse(msg, status_code=413)
+                        raise HTTPException(status_code=413, detail=msg)
+                except ValueError:
+                    pass
             form = await request.form()
             for _, value in form.items():
                 if hasattr(value, "read"):
-                    image_bytes = await value.read()
+                    image_bytes = await value.read(max_bytes + 1)
                     break
         else:
-            image_bytes = await request.body()
+            try:
+                image_bytes = await _read_body_limited(request, max_bytes)
+            except HTTPException:
+                msg = "Слишком большой файл."
+                if fmt == "text":
+                    return PlainTextResponse(msg, status_code=413)
+                raise
 
         if not image_bytes or len(image_bytes) < 500:
             msg = "Скриншот не получен или повреждён."
@@ -206,30 +331,35 @@ def create_api_app(
                 return PlainTextResponse(msg, status_code=400)
             raise HTTPException(status_code=400, detail=msg)
 
-        if len(image_bytes) > 12 * 1024 * 1024:
-            msg = "Слишком большой файл (лимит 12 МБ)."
+        if len(image_bytes) > max_bytes:
+            msg = "Слишком большой файл."
             if fmt == "text":
                 return PlainTextResponse(msg, status_code=413)
             raise HTTPException(status_code=413, detail=msg)
 
         try:
             ocr_res = await ocr.extract_opponent(image_bytes, pre_cropped_hud=(crop == "hud"))
-        except Exception as exc:
-            logger.exception("OCR failed")
-            msg = f"Ошибка чтения скриншота: {exc}"
+        except ValueError as exc:
+            msg = str(exc)
+            if fmt == "text":
+                return PlainTextResponse(msg, status_code=400)
+            raise HTTPException(status_code=400, detail=msg)
+        except Exception:
+            logger.exception("OCR failed for user=%s", telegram_id)
+            msg = "Не удалось прочитать изображение."
             if fmt == "text":
                 return PlainTextResponse(msg, status_code=422)
             raise HTTPException(status_code=422, detail=msg)
 
-        logger.info(
-            "API OCR user=%s -> name=%r clan=%r clanless=%s conf=%.2f raw=%s",
-            telegram_id,
-            ocr_res.player_name,
-            ocr_res.clan_name,
-            ocr_res.is_clanless,
-            ocr_res.confidence,
-            ocr_res.raw_lines,
-        )
+        if crop != "hud":
+            logger.info(
+                "API OCR user=%s -> name=%r clan=%r clanless=%s conf=%.2f",
+                telegram_id,
+                ocr_res.player_name,
+                ocr_res.clan_name,
+                ocr_res.is_clanless,
+                ocr_res.confidence,
+            )
 
         if not ocr_res.player_name and not ocr_res.clan_name:
             msg = "Не удалось прочитать ник соперника со скриншота."

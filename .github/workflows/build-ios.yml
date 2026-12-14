@@ -11,6 +11,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-ios:
@@ -69,6 +71,19 @@ jobs:
           (cd build/lite && zip -qry ../dist/CRDeckOpen-Lite.ipa Payload)
           ls -lh dist/CRDeckOpen-Lite.ipa
 
+      - name: Generate SHA-256 checksums
+        working-directory: ios/dist
+        run: |
+          shasum -a 256 CRDeckOpen-Full.ipa CRDeckOpen-Lite.ipa > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance (cryptographic proof of untampered build)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ios/dist/CRDeckOpen-Full.ipa
+            ios/dist/CRDeckOpen-Lite.ipa
+
       - name: Upload IPA artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -76,6 +91,7 @@ jobs:
           path: |
             ios/dist/CRDeckOpen-Full.ipa
             ios/dist/CRDeckOpen-Lite.ipa
+            ios/dist/SHA256SUMS.txt
           retention-days: 30
 
       - name: Attach IPAs to GitHub Release
@@ -85,3 +101,4 @@ jobs:
           files: |
             ios/dist/CRDeckOpen-Full.ipa
             ios/dist/CRDeckOpen-Lite.ipa
+            ios/dist/SHA256SUMS.txt

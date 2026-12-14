@@ -48,27 +48,59 @@ final class SharedConfig {
         !serverURL.isEmpty && !userToken.isEmpty
     }
 
+    /// Allow HTTPS anywhere, and plaintext HTTP ONLY for private local-network Wi-Fi testing.
+    static func isAllowedServerURL(_ raw: String) -> Bool {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: clean),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        if scheme == "https" {
+            return true
+        }
+        if scheme == "http" {
+            if host == "localhost" || host == "127.0.0.1" || host.hasSuffix(".local") {
+                return true
+            }
+            if host.hasPrefix("192.168.") || host.hasPrefix("10.") {
+                return true
+            }
+            if host.hasPrefix("172.") {
+                let parts = host.split(separator: ".")
+                if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     /// Parse either:
     /// - `crdeckopen://connect?server=https://...&token=...`
     /// - `https://.../api/v1/lookup?token=...` (existing Shortcut URL!)
-    @discardableResult
-    static func applyConnectString(_ raw: String) -> Bool {
+    /// Returns validated `(server, token)` without mutating stored settings yet,
+    /// so the UI can ask the user to confirm unknown servers (anti-phishing protection).
+    static func parseConnectString(_ raw: String) -> (server: String, token: String)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return false
+            return nil
         }
 
         let items = components.queryItems ?? []
         if url.scheme?.lowercased() == "crdeckopen" {
             guard let server = items.first(where: { $0.name == "server" })?.value,
                   let token = items.first(where: { $0.name == "token" })?.value,
-                  !server.isEmpty, !token.isEmpty else {
-                return false
+                  !server.isEmpty, !token.isEmpty,
+                  isAllowedServerURL(server) else {
+                return nil
             }
-            serverURL = server
-            userToken = token
-            return true
+            let cleanServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return (cleanServer, token.trimmingCharacters(in: .whitespacesAndNewlines))
         }
 
         // Also accept pasting an existing http(s)://host/api/v1/lookup?token=... URL
@@ -78,11 +110,19 @@ final class SharedConfig {
            let token = items.first(where: { $0.name == "token" })?.value,
            !token.isEmpty {
             let portPart = url.port.map { ":\($0)" } ?? ""
-            serverURL = "\(scheme)://\(host)\(portPart)"
-            userToken = token
-            return true
+            let candidate = "\(scheme)://\(host)\(portPart)"
+            guard isAllowedServerURL(candidate) else { return nil }
+            return (candidate, token.trimmingCharacters(in: .whitespacesAndNewlines))
         }
 
-        return false
+        return nil
+    }
+
+    @discardableResult
+    static func applyConnectString(_ raw: String) -> Bool {
+        guard let parsed = parseConnectString(raw) else { return false }
+        serverURL = parsed.server
+        userToken = parsed.token
+        return true
     }
 }

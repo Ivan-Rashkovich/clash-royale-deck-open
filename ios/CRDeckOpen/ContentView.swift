@@ -175,6 +175,25 @@ struct ContentView: View {
                 .padding(.bottom, 28)
             }
         }
+        .alert(
+            "Подтверди адрес сервера",
+            isPresented: Binding(
+                get: { controller.pendingConnection != nil },
+                set: { if !$0 { controller.cancelPendingConnection() } }
+            ),
+            presenting: controller.pendingConnection
+        ) { _ in
+            Button("Подключиться", role: .destructive) {
+                controller.confirmPendingConnection()
+                pasteAlertText = "✅ Сервер подтверждён! Подключаюсь…"
+            }
+            Button("Отмена", role: .cancel) {
+                controller.cancelPendingConnection()
+                pasteAlertText = "Подключение отменено."
+            }
+        } message: { pending in
+            Text("Приложение подключится к серверу:\n\(pending.server)\n\nПодтверждай только если получил эту ссылку лично в @open_deck_bot.")
+        }
         .sheet(isPresented: $showConnectSheet) {
             NavigationStack {
                 Form {
@@ -216,10 +235,12 @@ struct ContentView: View {
             pasteAlertText = "Буфер обмена пуст — скопируй ключ в @open_deck_bot"
             return
         }
-        if controller.applyConnectString(raw) {
-            pasteAlertText = "✅ Ключ применён! Подключаюсь к серверу…"
+        if controller.requestConnectString(raw) {
+            pasteAlertText = controller.pendingConnection != nil
+                ? "Проверь и подтверди адрес сервера в окне."
+                : "✅ Ключ обновлён! Подключаюсь к серверу…"
         } else {
-            pasteAlertText = "Неверный формат ссылки. Скопируй ключ кнопкой в @open_deck_bot."
+            pasteAlertText = "Неверный или небезопасный адрес (в интернете нужен HTTPS). Скопируй ключ в @open_deck_bot."
         }
     }
 }
