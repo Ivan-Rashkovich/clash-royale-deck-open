@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # Open-source metadata
-    github_repo_url: str = "https://github.com/your-username/clash-royale-deck-open"
+    github_repo_url: str = "https://github.com/Ivan-Rashkovich/clash-royale-deck-open"
 
 
 settings = Settings()
