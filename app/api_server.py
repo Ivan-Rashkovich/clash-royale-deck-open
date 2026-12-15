@@ -134,6 +134,7 @@ def create_api_app(
 
     auth_guard = _AuthFailGuard(max_fails=20, window_sec=60.0)
     test_rate_limiter = RateLimiter(min_interval_sec=1.5)
+    last_hud_seen: dict[int, tuple[str, float]] = {}  # telegram_id -> (norm_key, monotonic_ts)
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
@@ -367,6 +368,13 @@ def create_api_app(
                 bool(ocr_res.player_name or ocr_res.clan_name),
                 ocr_res.confidence,
             )
+            # Deduplicate repeated auto-scan frames of the exact same opponent during an ongoing match
+            hud_key = f"{(ocr_res.player_name or '').strip().lower()}|{(ocr_res.clan_name or '').strip().lower()}"
+            if hud_key != "|":
+                prev = last_hud_seen.get(telegram_id)
+                now_mono = time.monotonic()
+                if prev and prev[0] == hud_key and (now_mono - prev[1]) < 90.0:
+                    return JSONResponse(status_code=200, content={"ok": True, "cached": True})
 
         if not ocr_res.player_name and not ocr_res.clan_name:
             msg = "Не удалось прочитать ник соперника со скриншота."
@@ -444,6 +452,10 @@ def create_api_app(
             )
 
         await db.increment_lookups(telegram_id)
+        if crop == "hud":
+            hud_key = f"{(ocr_res.player_name or '').strip().lower()}|{(ocr_res.clan_name or '').strip().lower()}"
+            if hud_key != "|":
+                last_hud_seen[telegram_id] = (hud_key, time.monotonic())
         asyncio.create_task(_push_deck_to_client(telegram_id, prediction))
 
         notif_text = prediction.format_notification_text()
