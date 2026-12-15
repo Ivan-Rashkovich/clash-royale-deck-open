@@ -48,7 +48,7 @@ jobs:
             build
           mkdir -p build/full/Payload dist
           cp -R build/full/DerivedData/Build/Products/Release-iphoneos/CRDeckOpen.app build/full/Payload/
-          (cd build/full && zip -qry ../dist/CRDeckOpen-Full.ipa Payload)
+          (cd build/full && zip -qry ../../dist/CRDeckOpen-Full.ipa Payload)
           ls -lh dist/CRDeckOpen-Full.ipa
 
       - name: Build CRDeckOpen-Lite.ipa (PiP only, 1 App ID for free Apple ID)
@@ -70,7 +70,7 @@ jobs:
             build
           mkdir -p build/lite/Payload dist
           cp -R build/lite/DerivedData/Build/Products/Release-iphoneos/CRDeckOpen.app build/lite/Payload/
-          (cd build/lite && zip -qry ../dist/CRDeckOpen-Lite.ipa Payload)
+          (cd build/lite && zip -qry ../../dist/CRDeckOpen-Lite.ipa Payload)
           ls -lh dist/CRDeckOpen-Lite.ipa
 
       - name: Generate SHA-256 checksums
