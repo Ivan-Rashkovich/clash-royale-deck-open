@@ -46,6 +46,76 @@ struct PendingServerConnection: Identifiable {
     let token: String
 }
 
+/// Thread-safe scanner mode state shared between MainActor UI, AVPiP delegate, and LocalReplayBridge.
+final class ScannerStateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var mode: String = SharedConfig.scannerMode // "manual" | "auto"
+    private var autoPaused: Bool = false
+    private var oneShotRequested: Bool = false
+
+    func setMode(_ newMode: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        mode = (newMode == "auto") ? "auto" : "manual"
+        autoPaused = false
+        oneShotRequested = false
+    }
+
+    func setAutoPaused(_ paused: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        autoPaused = paused
+    }
+
+    func requestOneShotScan() {
+        lock.lock()
+        defer { lock.unlock() }
+        oneShotRequested = true
+    }
+
+    func clearOneShotScan() {
+        lock.lock()
+        defer { lock.unlock() }
+        oneShotRequested = false
+    }
+
+    func isOneShotPending() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return oneShotRequested
+    }
+
+    func currentMode() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return mode
+    }
+
+    func desiredBridgeState() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if oneShotRequested {
+            return "SCAN"
+        }
+        if mode == "auto" && !autoPaused {
+            return "AUTO"
+        }
+        return "IDLE"
+    }
+
+    /// Drives the ▶ / ⏸ button shown in the center of the floating PiP window.
+    /// - In "manual" mode: shows ▶ ("Scan now") while idle, ⏸ briefly while capturing.
+    /// - In "auto" mode: shows ⏸ ("Pause") while scanning, ▶ ("Resume") while paused.
+    func isPiPButtonPaused() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if mode == "manual" {
+            return !oneShotRequested
+        }
+        return autoPaused
+    }
+}
+
 /// Manages native iOS Picture-in-Picture (AVSampleBufferDisplayLayer) WITHOUT muting Clash Royale,
 /// plus a lightweight SSE listener to receive 16:9 PNG deck cards from our open-source server.
 @MainActor
@@ -57,15 +127,26 @@ final class PiPDeckController: NSObject, ObservableObject {
     @Published var serverURL: String = SharedConfig.serverURL
     @Published var userToken: String = SharedConfig.userToken
     @Published var pendingConnection: PendingServerConnection?
+    @Published var scannerMode: String = SharedConfig.scannerMode {
+        didSet {
+            SharedConfig.scannerMode = scannerMode
+            stateBox.setMode(scannerMode)
+            isScannerPaused = false
+            pipController?.invalidatePlaybackState()
+        }
+    }
+    @Published var isScannerPaused: Bool = false
 
     let hostView = SampleBufferHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
 
+    nonisolated private let stateBox = ScannerStateBox()
     private var pipController: AVPictureInPictureController?
     private var sseTask: Task<Void, Never>?
     private var keepAliveTimer: Timer?
     private var lastRenderedImage: UIImage?
     private var replayBridge: LocalReplayBridge?
     private var isUploadingHUD: Bool = false
+    private var oneShotTimeoutTask: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -79,21 +160,74 @@ final class PiPDeckController: NSObject, ObservableObject {
     }
 
     private func startReplayBridge() {
-        let bridge = LocalReplayBridge { [weak self] jpegData in
-            Task { @MainActor [weak self] in
-                await self?.forwardHUDCropToServer(jpegData)
+        let box = stateBox
+        let bridge = LocalReplayBridge(
+            getDesiredState: {
+                box.desiredBridgeState()
+            },
+            onHUDCrop: { [weak self] jpegData, isManual in
+                Task { @MainActor [weak self] in
+                    await self?.forwardHUDCropToServer(jpegData, isManual: isManual)
+                }
             }
-        }
+        )
         bridge.start()
         replayBridge = bridge
     }
 
-    private func forwardHUDCropToServer(_ jpegData: Data) async {
+    func handlePiPPlayPause(playing: Bool) {
+        if scannerMode == "manual" {
+            // Tapping ▶ in the floating PiP window triggers ONE instant HUD capture & goes back to sleep!
+            triggerOneShotScan()
+        } else {
+            let paused = !playing
+            isScannerPaused = paused
+            stateBox.setAutoPaused(paused)
+            if !paused {
+                // Immediately scan once on resume
+                stateBox.requestOneShotScan()
+                statusText = "🤖 Авто-скан возобновлён"
+            } else {
+                stateBox.clearOneShotScan()
+                statusText = "⏸ Авто-скан на паузе"
+            }
+            pipController?.invalidatePlaybackState()
+        }
+    }
+
+    func triggerOneShotScan() {
+        oneShotTimeoutTask?.cancel()
+        stateBox.requestOneShotScan()
+        pipController?.invalidatePlaybackState()
+        statusText = "🔍 Сканирую экран…"
+
+        // If ReplayKit broadcast wasn't started yet, reset ▶ button after 2.5s and tell the user in PiP
+        oneShotTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.stateBox.isOneShotPending() {
+                self.stateBox.clearOneShotScan()
+                self.pipController?.invalidatePlaybackState()
+                self.statusText = "Сначала включи вещание (красная кнопка в приложении)"
+                self.renderPlaceholder(
+                    title: "Вещание не включено",
+                    subtitle: "Нажми красную кнопку в приложении CR Deck Open"
+                )
+            }
+        }
+    }
+
+    private func forwardHUDCropToServer(_ jpegData: Data, isManual: Bool) async {
+        oneShotTimeoutTask?.cancel()
+        stateBox.clearOneShotScan()
+        pipController?.invalidatePlaybackState()
+
         guard !isUploadingHUD, SharedConfig.isConfigured else { return }
         let base = SharedConfig.serverURL
         let token = SharedConfig.userToken
+        let manualFlag = isManual ? "1" : "0"
         guard SharedConfig.isAllowedServerURL(base),
-              let url = URL(string: "\(base)/api/v1/lookup?format=json&crop=hud") else {
+              let url = URL(string: "\(base)/api/v1/lookup?format=json&crop=hud&manual=\(manualFlag)") else {
             return
         }
 
@@ -109,12 +243,19 @@ final class PiPDeckController: NSObject, ObservableObject {
 
         do {
             let (_, resp) = try await URLSession.shared.data(for: req)
-            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                statusText = "🤖 Авто-скан: колода обновлена!"
-                await fetchLatestDeckPNG(base: base, token: token)
+            if let http = resp as? HTTPURLResponse {
+                if http.statusCode == 200 {
+                    statusText = isManual ? "✅ Колода обновлена (по кнопке)" : "🤖 Авто-скан: колода обновлена!"
+                    await fetchLatestDeckPNG(base: base, token: token)
+                } else if isManual {
+                    // Show server's status frame (e.g. "Игрок без клана" / "Ник не прочитан") in PiP
+                    await fetchLatestDeckPNG(base: base, token: token)
+                }
             }
         } catch {
-            // Transient error; next ReplayKit frame will retry
+            if isManual {
+                statusText = "Нет ответа от сервера"
+            }
         }
     }
 
@@ -446,14 +587,18 @@ extension PiPDeckController: AVPictureInPictureControllerDelegate {
 }
 
 extension PiPDeckController: AVPictureInPictureSampleBufferPlaybackDelegate {
-    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {
+        Task { @MainActor in
+            self.handlePiPPlayPause(playing: playing)
+        }
+    }
 
     nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {
         CMTimeRange(start: .zero, duration: .positiveInfinity)
     }
 
     nonisolated func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool {
-        false
+        stateBox.isPiPButtonPaused()
     }
 
     nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}

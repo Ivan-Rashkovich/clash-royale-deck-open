@@ -3,9 +3,9 @@ import Network
 
 /// Loopback-only (127.0.0.1) tiny HTTP bridge between CRDeckOpenBroadcast (ReplayKit extension)
 /// and the main CRDeckOpen app.
-/// Why: free Apple ID sideloading (Sideloadly) strips App Groups and iOS often restricts LAN
-/// access from broadcast extensions. Sending tiny ~8 KB HUD JPEGs over 127.0.0.1 to the main app
-/// (which stays alive in background via PiP) works 100% reliably on BOTH free Apple IDs and paid certs!
+/// Endpoints (localhost only, guarded by X-CRDeck-Bridge header):
+/// - GET  /state -> returns "IDLE", "SCAN" (one-shot PiP button), or "AUTO"
+/// - POST /hud   -> receives ~8 KB JPEG crop of top-left Clash Royale opponent HUD
 final class LocalReplayBridge {
     static let port: UInt16 = 47821
     static let bridgeHeader = "X-CRDeck-Bridge"
@@ -13,9 +13,14 @@ final class LocalReplayBridge {
 
     private let queue = DispatchQueue(label: "com.crdeckopen.localbridge", qos: .userInitiated)
     private var listener: NWListener?
-    private let onHUDCrop: (Data) -> Void
+    private let getDesiredState: () -> String
+    private let onHUDCrop: (Data, Bool) -> Void
 
-    init(onHUDCrop: @escaping (Data) -> Void) {
+    init(
+        getDesiredState: @escaping () -> String,
+        onHUDCrop: @escaping (Data, Bool) -> Void
+    ) {
+        self.getDesiredState = getDesiredState
         self.onHUDCrop = onHUDCrop
     }
 
@@ -76,6 +81,7 @@ final class LocalReplayBridge {
 
                 var contentLength = 0
                 var hasBridgeHeader = false
+                var isManualTrigger = false
                 for line in lines.dropFirst() {
                     let lower = line.lowercased()
                     if lower.hasPrefix("content-length:") {
@@ -83,11 +89,25 @@ final class LocalReplayBridge {
                         contentLength = Int(val) ?? 0
                     } else if lower.hasPrefix("\(Self.bridgeHeader.lowercased()):") {
                         hasBridgeHeader = true
+                    } else if lower.hasPrefix("x-crdeck-manual:") {
+                        let val = line.dropFirst("x-crdeck-manual:".count).trimmingCharacters(in: .whitespaces)
+                        isManualTrigger = (val == "1" || val.lowercased() == "true")
                     }
                 }
 
-                guard requestLine.hasPrefix("POST /hud "), hasBridgeHeader else {
+                guard hasBridgeHeader else {
                     self.sendResponse(connection: connection, status: "403 Forbidden", body: "NO")
+                    return
+                }
+
+                if requestLine.hasPrefix("GET /state ") {
+                    let state = self.getDesiredState()
+                    self.sendResponse(connection: connection, status: "200 OK", body: state)
+                    return
+                }
+
+                guard requestLine.hasPrefix("POST /hud ") else {
+                    self.sendResponse(connection: connection, status: "404 Not Found", body: "NOT_FOUND")
                     return
                 }
                 guard contentLength > 0, contentLength <= self.maxBodyBytes else {
@@ -99,7 +119,7 @@ final class LocalReplayBridge {
                 if availableBody >= contentLength {
                     let jpeg = Data(acc[bodyStart..<(bodyStart + contentLength)])
                     self.sendResponse(connection: connection, status: "200 OK", body: "OK")
-                    self.onHUDCrop(jpeg)
+                    self.onHUDCrop(jpeg, isManualTrigger)
                     return
                 }
             }

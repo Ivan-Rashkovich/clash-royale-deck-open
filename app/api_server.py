@@ -278,6 +278,7 @@ def create_api_app(
         token: str | None = Query(default=None, description="Personal user token from /setup"),
         fmt: str = Query(default="json", alias="format", pattern="^(json|text|image)$"),
         crop: str = Query(default="full", pattern="^(full|hud)$"),
+        manual: bool = Query(default=False, description="True when triggered explicitly by ▶ button in PiP"),
         send_tg: bool | None = Query(
             default=None,
             description="Auto: suppresses Telegram push while native overlay app is connected",
@@ -363,25 +364,33 @@ def create_api_app(
             )
         else:
             logger.info(
-                "API HUD auto-scan user=%s -> detected=%s conf=%.2f",
+                "API HUD %s user=%s -> detected=%s conf=%.2f",
+                "manual" if manual else "auto",
                 telegram_id,
                 bool(ocr_res.player_name or ocr_res.clan_name),
                 ocr_res.confidence,
             )
             # Deduplicate repeated auto-scan frames of the exact same opponent during an ongoing match
-            hud_key = f"{(ocr_res.player_name or '').strip().lower()}|{(ocr_res.clan_name or '').strip().lower()}"
-            if hud_key != "|":
-                prev = last_hud_seen.get(telegram_id)
-                now_mono = time.monotonic()
-                if prev and prev[0] == hud_key and (now_mono - prev[1]) < 90.0:
-                    return JSONResponse(status_code=200, content={"ok": True, "cached": True})
+            if not manual:
+                hud_key = f"{(ocr_res.player_name or '').strip().lower()}|{(ocr_res.clan_name or '').strip().lower()}"
+                if hud_key != "|":
+                    prev = last_hud_seen.get(telegram_id)
+                    now_mono = time.monotonic()
+                    if prev and prev[0] == hud_key and (now_mono - prev[1]) < 90.0:
+                        return JSONResponse(status_code=200, content={"ok": True, "cached": True})
 
         if not ocr_res.player_name and not ocr_res.clan_name:
             msg = "Не удалось прочитать ник соперника со скриншота."
-            # For auto-scan ReplayKit frames (crop=hud), ignore non-battle screens silently!
-            if crop != "hud":
-                hub.push_status(telegram_id, "Ник не прочитан", "Сделай скрин в начале боя")
-                if should_send_tg:
+            # For background auto-scan (crop=hud & not manual), ignore non-battle screens silently.
+            # When triggered manually via ▶ in PiP, show a clear hint inside the PiP window!
+            if crop != "hud" or manual:
+                hint = (
+                    "Отодвинь окошко от ника соперника вверху слева"
+                    if manual
+                    else "Сделай скрин в начале боя"
+                )
+                hub.push_status(telegram_id, "Ник не прочитан", hint)
+                if should_send_tg and crop != "hud":
                     asyncio.create_task(_push_notice_to_telegram(telegram_id, f"❌ {msg}"))
             if fmt == "text":
                 return PlainTextResponse(msg, status_code=404)
@@ -431,7 +440,7 @@ def create_api_app(
             else:
                 seen = f"{ocr_res.player_name or '?'} / {ocr_res.clan_name or 'без клана'}"
                 msg = f"Игрок не найден ({seen})."
-                if crop != "hud":
+                if crop != "hud" or manual:
                     hub.push_status(telegram_id, "Игрок не найден", seen)
             if should_send_tg and crop != "hud":
                 asyncio.create_task(_push_notice_to_telegram(telegram_id, f"❌ {msg}"))

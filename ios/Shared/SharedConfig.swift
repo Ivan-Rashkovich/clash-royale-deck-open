@@ -9,6 +9,19 @@ final class SharedConfig {
 
     private static let serverKey = "crdeck_server_url"
     private static let tokenKey = "crdeck_user_token"
+    private static let scannerModeKey = "crdeck_scanner_mode"
+
+    /// "manual" (default: scan ONLY when tapping ▶ in PiP) or "auto" (continuous auto-scan with ⏸ pause)
+    static var scannerMode: String {
+        get {
+            let val = UserDefaults.standard.string(forKey: scannerModeKey) ?? "manual"
+            return (val == "auto") ? "auto" : "manual"
+        }
+        set {
+            let clean = (newValue == "auto") ? "auto" : "manual"
+            UserDefaults.standard.set(clean, forKey: scannerModeKey)
+        }
+    }
 
     private static var groupDefaults: UserDefaults? {
         UserDefaults(suiteName: appGroupID)

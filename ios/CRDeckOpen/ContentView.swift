@@ -89,22 +89,39 @@ struct ContentView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
 
-                    // Native ReplayKit Auto-Scan Card (included in Full build)
+                    // Native ReplayKit Scanner Card (included in Full build)
                     if hasBroadcastExtension {
-                        HStack(spacing: 12) {
-                            BroadcastPickerView()
-                                .frame(width: 48, height: 48)
-                                .background(Color.red.opacity(0.9))
-                                .clipShape(Circle())
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Авто-скан экрана (ReplayKit)")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(.white)
-                                Text("Нажми на красную кнопку слева → «Начать вещание», чтобы карты обновлялись сами без тапов")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(Color(white: 0.65))
+                        VStack(spacing: 12) {
+                            HStack(spacing: 12) {
+                                BroadcastPickerView()
+                                    .frame(width: 48, height: 48)
+                                    .background(Color.red.opacity(0.9))
+                                    .clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Захват экрана (ReplayKit)")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(.white)
+                                    Text("1 раз нажми красную кнопку → «Начать вещание»")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(Color(white: 0.65))
+                                }
+                                Spacer()
                             }
-                            Spacer()
+
+                            Picker("Режим сканера", selection: $controller.scannerMode) {
+                                Text("👆 По кнопке ▶ в окошке").tag("manual")
+                                Text("🤖 Авто-скан").tag("auto")
+                            }
+                            .pickerStyle(.segmented)
+
+                            Text(
+                                controller.scannerMode == "manual"
+                                    ? "Экономит батарею и не сканирует впустую: в начале боя просто нажми ▶ по центру плавающего окошка."
+                                    : "Ловит начало боя сам (не закрывай окошком ник соперника). Кнопка ⏸ в окошке ставит на паузу."
+                            )
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(white: 0.65))
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(14)
                         .background(Color(red: 18/255, green: 22/255, blue: 32/255))
@@ -160,9 +177,9 @@ struct ContentView: View {
                         Text("Как пользоваться:")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundColor(.white)
-                        Text("1. В @open_deck_bot скопируй ключ подключения и нажми «📋 Вставить ключ» выше.")
-                        Text("2. Нажми «🪟 Открыть плавающее окошко (PiP)» — звук Clash Royale сохраняется!")
-                        Text("3. Включи авто-скан экрана выше ИЛИ используй 2 тапа по спинке iPhone — 8 карт соперника появятся прямо в окошке поверх игры.")
+                        Text("1. В @open_deck_bot скопируй ключ и нажми «📋 Вставить ключ».")
+                        Text("2. Включи вещание (красная кнопка) и нажми «🪟 Открыть плавающее окошко (PiP)».")
+                        Text("3. В начале боя нажми ▶ по центру окошка — 8 карт соперника появятся через ~2 сек, а звук игры сохранится!")
                     }
                     .font(.system(size: 13))
                     .foregroundColor(Color(white: 0.65))

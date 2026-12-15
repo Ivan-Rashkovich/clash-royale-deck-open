@@ -37,6 +37,11 @@ UI_NOISE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(r"^(5g|4g|lte|wi-?fi|\d{1,3}%)$", re.IGNORECASE),  # phone status bar
+    # Filter out text from our own floating PiP overlay if the user drags it over top-left HUD
+    re.compile(
+        r".*(cr\s*deck\s*open|окошко|подключено|вещание|не\s+найден|пока\s+нет\s+в\s+базе|эл\.).*",
+        re.IGNORECASE,
+    ),
 )
 
 # Multi-language "No Clan" labels + common Latin OCR lookalikes of Russian "Не в клане"
