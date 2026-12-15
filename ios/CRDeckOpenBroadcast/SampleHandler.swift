@@ -21,7 +21,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
         lastSampleTime = 0
         lastUploadTime = 0
         prevSignature = nil
-        pendingChange = false
+        // Scan the first stable frame right away if broadcast started mid-match
+        pendingChange = true
         isUploading = false
     }
 
@@ -39,10 +40,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
             finishBroadcastWithError(err)
             return
         }
-        guard now - lastSampleTime >= 1.5 else { return }
+        guard now - lastSampleTime >= 1.2 else { return }
         lastSampleTime = now
 
-        guard !isUploading, SharedConfig.isConfigured else { return }
+        guard !isUploading else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
         autoreleasepool {
@@ -53,7 +54,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             // Only process portrait Clash Royale frames
             guard h > w, w >= 300 else { return }
 
-            // Top-left opponent HUD crop calibrated for iPhone (x: 5%..54%, y_top: 3.5%..14.5%)
+            // Top-left opponent HUD crop calibrated for iPhone (x: 5.5%..54.5%, y_top: 4.2%..14.5%)
             // CoreImage uses bottom-left origin, so convert top-down y fractions cleanly:
             let aspect = h / max(1, w)
             let yTop0: CGFloat = aspect > 1.85 ? 0.042 : 0.010
@@ -70,13 +71,13 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
             if let prev = prevSignature {
                 let diff = meanAbsoluteDiff(prev, sig)
-                if diff > 16.0 {
+                if diff > 9.0 {
                     // HUD changed significantly (possible match start / screen switch) -> wait 1 tick to stabilize
                     pendingChange = true
                     prevSignature = sig
                     return
-                } else if pendingChange && diff < 9.0 && (now - lastUploadTime >= 8.0) {
-                    // HUD changed and is now stable -> upload tiny ~10KB JPEG crop to server!
+                } else if pendingChange && diff < 7.0 && (now - lastUploadTime >= 6.0) {
+                    // HUD changed and is now stable -> forward tiny ~8KB JPEG crop to main app / server!
                     pendingChange = false
                     prevSignature = sig
                     uploadHUDCrop(hudCI, at: now)
@@ -130,15 +131,42 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let uiImg = UIImage(cgImage: cgImg)
         guard let jpeg = uiImg.jpegData(compressionQuality: 0.80) else { return }
 
-        let base = SharedConfig.serverURL
-        let token = SharedConfig.userToken
-        guard SharedConfig.isAllowedServerURL(base),
-              let url = URL(string: "\(base)/api/v1/lookup?format=json&crop=hud") else {
+        isUploading = true
+        lastUploadTime = timestamp
+
+        // Primary path: send to main app's 127.0.0.1 loopback bridge (works even without App Groups on free Apple IDs!)
+        if let bridgeURL = URL(string: "http://127.0.0.1:47821/hud") {
+            var bridgeReq = URLRequest(url: bridgeURL)
+            bridgeReq.httpMethod = "POST"
+            bridgeReq.timeoutInterval = 3
+            bridgeReq.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+            bridgeReq.setValue("1", forHTTPHeaderField: "X-CRDeck-Bridge")
+            bridgeReq.httpBody = jpeg
+
+            URLSession.shared.dataTask(with: bridgeReq) { [weak self] _, resp, err in
+                guard let self else { return }
+                if err == nil, let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                    self.isUploading = false
+                    return
+                }
+                // Fallback path: direct upload via SharedConfig (e.g. paid cert with working App Group)
+                self.uploadDirectToServer(jpeg)
+            }.resume()
             return
         }
 
-        isUploading = true
-        lastUploadTime = timestamp
+        uploadDirectToServer(jpeg)
+    }
+
+    private func uploadDirectToServer(_ jpeg: Data) {
+        let base = SharedConfig.serverURL
+        let token = SharedConfig.userToken
+        guard SharedConfig.isConfigured,
+              SharedConfig.isAllowedServerURL(base),
+              let url = URL(string: "\(base)/api/v1/lookup?format=json&crop=hud") else {
+            isUploading = false
+            return
+        }
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"

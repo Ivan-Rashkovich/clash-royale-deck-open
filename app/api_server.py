@@ -360,6 +360,13 @@ def create_api_app(
                 ocr_res.is_clanless,
                 ocr_res.confidence,
             )
+        else:
+            logger.info(
+                "API HUD auto-scan user=%s -> detected=%s conf=%.2f",
+                telegram_id,
+                bool(ocr_res.player_name or ocr_res.clan_name),
+                ocr_res.confidence,
+            )
 
         if not ocr_res.player_name and not ocr_res.clan_name:
             msg = "Не удалось прочитать ник соперника со скриншота."

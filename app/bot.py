@@ -34,13 +34,13 @@ def _main_keyboard(github_url: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🪟 Приложение CR Deck Open (окошко поверх игры)",
+                    text="🪟 Приложение CR Deck Open (окошко)",
                     callback_data="setup:app",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="📱 Режим Telegram (без установки программ)",
+                    text="📱 Режим Telegram (без установки)",
                     callback_data="setup:iphone",
                 )
             ],
@@ -50,7 +50,7 @@ def _main_keyboard(github_url: str) -> InlineKeyboardMarkup:
                     callback_data="setup:manual",
                 ),
                 InlineKeyboardButton(
-                    text="💻 Открытый код",
+                    text="💻 Код",
                     url=github_url,
                 ),
             ],
@@ -63,33 +63,37 @@ def _app_menu_keyboard(connect_link: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🍎 iPhone — установка через ПК (бесплатно)",
-                    callback_data="setup:ios_pc",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🍎 iPhone — через сертификат (без ПК)",
-                    callback_data="setup:ios_cert",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🤖 Android и 💻 ПК (эмуляторы)",
-                    callback_data="setup:other",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="📋 Скопировать ключ подключения к приложению",
+                    text="📋 Скопировать ключ для приложения",
                     copy_text=CopyTextButton(text=connect_link),
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="🔄 Сбросить мой токен",
-                    callback_data="setup:regen",
+                    text="🍎 iPhone через ПК (бесплатно)",
+                    callback_data="setup:ios_pc",
                 )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🍎 iPhone через сертификат",
+                    callback_data="setup:ios_cert",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🤖 Android / 💻 ПК",
+                    callback_data="setup:other",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔄 Сбросить токен",
+                    callback_data="setup:regen",
+                ),
+                InlineKeyboardButton(
+                    text="⬅️ Меню",
+                    callback_data="setup:home",
+                ),
             ],
         ]
     )
@@ -100,21 +104,19 @@ def _tg_mode_keyboard(text_url: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="📋 Скопировать ссылку для Быстрой команды",
+                    text="📋 Скопировать ссылку для Команд",
                     copy_text=CopyTextButton(text=text_url),
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="🪟 Перейти к установке приложения",
-                    callback_data="setup:app",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🔄 Сбросить мой токен",
+                    text="🔄 Сбросить токен",
                     callback_data="setup:regen",
-                )
+                ),
+                InlineKeyboardButton(
+                    text="⬅️ Меню",
+                    callback_data="setup:home",
+                ),
             ],
         ]
     )
@@ -146,72 +148,64 @@ def build_dispatcher(
     def _app_connect_link(user_token: str) -> str:
         return f"crdeckopen://connect?server={quote(_base_url(), safe='')}&token={user_token}"
 
+    def _home_text() -> str:
+        return (
+            "⚔️ <b>Clash Royale Deck Open</b> — бесплатный бот от Никиты.\n\n"
+            "• 🪟 <b>Приложение</b> — плавающее окошко поверх боя + звук КР + авто-скан\n"
+            "• 📱 <b>Режим Telegram</b> — без установки, пуш с колодой за 1 тап\n"
+            "• 🔍 <b>Вручную</b> — просто отправь сюда скрин, <code>#ТЕГ</code> или <code>Ник / Клан</code>"
+        )
+
     def _iphone_tg_guide_text(user_token: str) -> str:
         url_text = _api_endpoint_url(user_token, fmt="text")
         return (
-            "<b>📱 Режим Telegram — без установки программ (1 минута)</b>\n\n"
-            "Звук Clash Royale сохраняется на 100%, скриншоты не засоряют галерею, "
-            "а колода соперника приходит аккуратным уведомлением Telegram прямо поверх игры.\n\n"
-            "<b>Шаг 1.</b> Нажми кнопку <b>«📋 Скопировать ссылку»</b> ниже.\n"
-            "<b>Шаг 2.</b> Открой встроенное приложение <b>«Команды» (Shortcuts)</b> → нажми <b>«+»</b> и добавь всего <b>2 действия</b>:\n"
-            "  1️⃣ <b>Сделать снимок экрана</b> (Take Screenshot)\n"
-            "  2️⃣ <b>Получить содержимое URL</b> (Get Contents of URL):\n"
-            "     • Вставь скопированную ссылку\n"
-            "     • Нажми <code>&gt;</code> → Метод: <b>POST</b>\n"
-            "     • Тело запроса: <b>Файл (File)</b> → выбери <i>Снимок экрана</i>\n"
-            "<i>(«Показать уведомление» добавлять НЕ нужно — колода придёт из Telegram!)</i>\n\n"
-            "<b>Шаг 3. Привяжи к 1 действию в бою:</b>\n"
-            "  • <b>2 тапа по спинке iPhone:</b> Настройки → Универсальный доступ → Касание → Касание задней панели → Двойное касание.\n"
-            "  • <b>Или кнопка на экране:</b> Касание → AssistiveTouch → Одно касание.\n\n"
-            f"Твоя ссылка:\n<pre>{url_text}</pre>"
+            "<b>📱 Режим Telegram (1 минута)</b>\n\n"
+            "1. Нажми <b>«📋 Скопировать ссылку»</b> ниже.\n"
+            "2. Открой <b>«Команды» (Shortcuts)</b> → <b>«+»</b> → 2 действия:\n"
+            "   • <b>Сделать снимок экрана</b>\n"
+            "   • <b>Получить содержимое URL</b> → вставь ссылку → <code>&gt;</code> → Метод <b>POST</b> → Тело <b>Файл</b> → <i>Снимок экрана</i>\n"
+            "3. Привяжи к <b>2 тапам по спинке</b> (Настройки → Универсальный доступ → Касание → Касание задней панели).\n\n"
+            f"<pre>{html.escape(url_text)}</pre>"
         )
 
     def _app_intro_text() -> str:
         return (
-            "<b>🪟 Приложение CR Deck Open (основной режим)</b>\n\n"
-            "Настоящее плавающее окошко с 8 картами прямо поверх Clash Royale:\n"
-            "• 🔊 <b>100% сохраняет звук игры</b> (в отличие от браузеров)\n"
-            "• 🤖 <b>Авто-скан экрана</b> (не нужно нажимать кнопки в каждом бою)\n"
-            "• 🔇 Пока окошко открыто, пуш-уведомления в Telegram автоматически отключаются\n\n"
-            "Выбери ниже, как тебе удобнее установить приложение — проведу по шагам за руку:"
+            "<b>🪟 Приложение CR Deck Open</b>\n\n"
+            "• Плавающее окошко с 8 картами поверх Clash Royale\n"
+            "• 🔊 Звук игры сохраняется • 🤖 Авто-скан экрана\n"
+            "• 🔇 Пуши в Telegram отключаются, пока окошко открыто\n\n"
+            "Нажми <b>«📋 Скопировать ключ»</b> (если приложение уже стоит) или выбери способ установки:"
         )
 
     def _ios_pc_guide_text(user_token: str) -> str:
         link = _app_connect_link(user_token)
         return (
-            "<b>🍎 Установка на iPhone через ПК (100% бесплатно)</b>\n\n"
-            "ПК понадобится <b>только один раз на 5 минут</b> (подойдёт любой Windows-компьютер и обычный кабель).\n\n"
-            "<b>Шаг 1.</b> Поставь на ПК бесплатную программу <b>Sideloadly</b> (или <b>SideStore</b>, чтобы потом продлевалось само по Wi-Fi).\n"
-            "<b>Шаг 2.</b> Подключи iPhone кабелем и загрузи файл <code>CRDeckOpen-Full.ipa</code> (либо <code>CRDeckOpen-Lite.ipa</code> для режима с 2 тапами по крышке).\n"
-            "<b>Шаг 3.</b> На iPhone открой: <i>Настройки → Основные → VPN и управление устройством</i> → нажми <b>«Доверять»</b>.\n"
-            "<b>Шаг 4.</b> Скопируй ключ подключения кнопкой ниже, открой приложение <b>CR Deck Open</b> и нажми <b>«Вставить из буфера»</b>.\n\n"
-            f"Ключ подключения:\n<pre>{link}</pre>"
+            "<b>🍎 iPhone через ПК (бесплатно)</b>\n\n"
+            "1. Поставь на ПК <b>Sideloadly</b> (+ web iTunes и iCloud).\n"
+            "2. Подключи iPhone кабелем и залей <code>CRDeckOpen-Full.ipa</code> (или <code>Lite.ipa</code>).\n"
+            "3. На iPhone: <i>Настройки → Основные → VPN и управление устройством → Доверять</i>.\n"
+            "4. Скопируй ключ кнопкой ниже → открой <b>CR Deck Open</b> → <b>Вставить ключ</b>.\n\n"
+            f"<pre>{html.escape(link)}</pre>"
         )
 
     def _ios_cert_guide_text(user_token: str) -> str:
         link = _app_connect_link(user_token)
         return (
-            "<b>🍎 Установка на iPhone через сертификат (без ПК, за 15 секунд)</b>\n\n"
-            "Если на твоём iPhone уже есть свой сертификат / <b>ESign</b> / <b>KSign</b> / <b>Scarlet</b> / <b>TrollStore</b>:\n\n"
-            "<b>Шаг 1.</b> Скачай официальный файл <code>CRDeckOpen-Full.ipa</code> (проверяй хэш <code>SHA256SUMS.txt</code> в релизе) и нажми <i>Поделиться → Открыть в ESign / Scarlet</i>.\n"
-            "<b>Шаг 2.</b> Подпиши и установи приложение.\n"
-            "<b>Шаг 3.</b> Нажми кнопку <b>«📋 Скопировать ключ подключения»</b> ниже, открой <b>CR Deck Open</b> и нажми <b>«Вставить из буфера»</b>.\n"
-            "<b>Шаг 4.</b> Подтверди адрес нашего сервера в приложении, нажми <b>«🪟 Открыть окошко»</b> и <b>«🔴 Авто-скан экрана»</b> → заходи в Clash Royale!\n\n"
-            "🛡 <b>Важно для безопасности:</b> мы <b>никогда</b> не раздаём чужие сертификаты, DNS и <code>.mobileconfig</code> профили. "
-            "Не устанавливай сомнительные MDM/VPN/Root-профили из сторонних каналов! "
-            "Если нет проверенного сертификата — ставь бесплатно через ПК (Sideloadly) или используй «Режим Telegram».\n\n"
-            f"Ключ подключения:\n<pre>{html.escape(link)}</pre>"
+            "<b>🍎 iPhone через сертификат (без ПК)</b>\n\n"
+            "1. Скачай официальный <code>CRDeckOpen-Full.ipa</code> и подпиши в <b>ESign / Scarlet / TrollStore</b>.\n"
+            "2. Скопируй ключ кнопкой ниже → открой <b>CR Deck Open</b> → <b>Вставить ключ</b>.\n"
+            "3. Подтверди адрес сервера, нажми <b>Открыть окошко</b> и <b>Авто-скан</b>.\n\n"
+            "🛡 <i>Мы никогда не раздаём чужие сертификаты и <code>.mobileconfig</code> профили. Не ставь сомнительные MDM/VPN-профили!</i>\n\n"
+            f"<pre>{html.escape(link)}</pre>"
         )
 
     def _other_platforms_text(user_token: str) -> str:
         text_url = _api_endpoint_url(user_token, fmt="text")
         return (
-            "<b>🤖 Android и 💻 ПК (эмуляторы)</b>\n\n"
-            "<b>💻 На ПК (BlueStacks / LDPlayer / Google Play Games):</b>\n"
-            "Используй лёгкий скрипт <code>clients/pc_hotkey.py</code> — нажимаешь <code>F8</code> в бою и получаешь колоду соперника.\n\n"
-            "<b>🤖 На Android:</b>\n"
-            "Работает через наш же HTTP API (MacroDroid / Tasker), а следующим шагом соберём отдельный бесплатный <code>.apk</code> с полупрозрачным окошком поверх игры.\n\n"
-            f"Твой URL:\n<pre>{text_url}</pre>"
+            "<b>🤖 Android / 💻 ПК (эмуляторы)</b>\n\n"
+            "• <b>ПК:</b> скрипт <code>clients/pc_hotkey.py</code> (клавиша <code>F8</code> в бою).\n"
+            "• <b>Android:</b> через MacroDroid / Tasker на ссылку ниже (отдельный <code>.apk</code> скоро).\n\n"
+            f"<pre>{html.escape(text_url)}</pre>"
         )
 
     @router.message(CommandStart())
@@ -225,18 +219,12 @@ def build_dispatcher(
             source=source,
         )
         await message.answer(
-            "⚔️ <b>Clash Royale Deck Open</b> — бесплатный открытый инструмент от Никиты.\n\n"
-            "Показывает актуальную колоду соперника в начале боя через официальный Clash Royale API — "
-            "<b>100% бесплатно</b>, без подписок.\n\n"
-            "Выбери удобный формат:\n"
-            "• 🪟 <b>Приложение CR Deck Open</b> — плавающее окошко поверх игры + звук КР + авто-скан\n"
-            "• 📱 <b>Режим Telegram</b> — без установки программ, за 1 минуту\n"
-            "• 🏷 Или просто напиши сюда <code>#ТЕГ</code>, <code>Ник / Клан</code> или кинь скриншот",
+            _home_text(),
             parse_mode="HTML",
             reply_markup=_main_keyboard(settings.github_repo_url),
         )
 
-    @router.message(Command("setup", "iphone"))
+    @router.message(Command("app", "setup"))
     async def cmd_setup(message: Message) -> None:
         if not message.from_user:
             return
@@ -248,6 +236,21 @@ def build_dispatcher(
             _app_intro_text(),
             parse_mode="HTML",
             reply_markup=_app_menu_keyboard(_app_connect_link(user["api_token"])),
+        )
+
+    @router.message(Command("tg", "iphone"))
+    async def cmd_tg_mode(message: Message) -> None:
+        if not message.from_user:
+            return
+        user = await db.get_or_create_user(
+            telegram_id=message.from_user.id,
+            username=message.from_user.username,
+        )
+        tok = user["api_token"]
+        await message.answer(
+            _iphone_tg_guide_text(tok),
+            parse_mode="HTML",
+            reply_markup=_tg_mode_keyboard(_api_endpoint_url(tok, fmt="text")),
         )
 
     @router.message(Command("help"))
@@ -273,7 +276,13 @@ def build_dispatcher(
         )
         tok = user["api_token"]
 
-        if action == "app":
+        if action == "home":
+            await cb.message.answer(
+                _home_text(),
+                parse_mode="HTML",
+                reply_markup=_main_keyboard(settings.github_repo_url),
+            )
+        elif action == "app":
             await cb.message.answer(
                 _app_intro_text(),
                 parse_mode="HTML",

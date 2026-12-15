@@ -64,14 +64,57 @@ final class PiPDeckController: NSObject, ObservableObject {
     private var sseTask: Task<Void, Never>?
     private var keepAliveTimer: Timer?
     private var lastRenderedImage: UIImage?
+    private var replayBridge: LocalReplayBridge?
+    private var isUploadingHUD: Bool = false
 
     override init() {
         super.init()
         configureAudioSession()
         setupPiP()
+        startReplayBridge()
         renderPlaceholder(title: "CR Deck Open", subtitle: SharedConfig.isConfigured ? "Подключаюсь к серверу…" : "Подключи бота в настройках")
         if SharedConfig.isConfigured {
             connect()
+        }
+    }
+
+    private func startReplayBridge() {
+        let bridge = LocalReplayBridge { [weak self] jpegData in
+            Task { @MainActor [weak self] in
+                await self?.forwardHUDCropToServer(jpegData)
+            }
+        }
+        bridge.start()
+        replayBridge = bridge
+    }
+
+    private func forwardHUDCropToServer(_ jpegData: Data) async {
+        guard !isUploadingHUD, SharedConfig.isConfigured else { return }
+        let base = SharedConfig.serverURL
+        let token = SharedConfig.userToken
+        guard SharedConfig.isAllowedServerURL(base),
+              let url = URL(string: "\(base)/api/v1/lookup?format=json&crop=hud") else {
+            return
+        }
+
+        isUploadingHUD = true
+        defer { isUploadingHUD = false }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 14
+        req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        req.setValue(token, forHTTPHeaderField: "X-API-Token")
+        req.httpBody = jpegData
+
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                statusText = "🤖 Авто-скан: колода обновлена!"
+                await fetchLatestDeckPNG(base: base, token: token)
+            }
+        } catch {
+            // Transient error; next ReplayKit frame will retry
         }
     }
 

@@ -41,6 +41,7 @@ targets:
       - sdk: ReplayKit.framework
       - sdk: CoreMedia.framework
       - sdk: CoreVideo.framework
+      - sdk: Network.framework
 
   CRDeckOpenBroadcast:
     type: app-extension
@@ -63,3 +64,4 @@ targets:
       - sdk: CoreImage.framework
       - sdk: CoreMedia.framework
       - sdk: CoreVideo.framework
+      - sdk: Network.framework

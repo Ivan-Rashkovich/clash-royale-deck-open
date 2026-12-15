@@ -7,7 +7,7 @@ import sys
 
 import uvicorn
 from aiogram import Bot
-from aiogram.types import MenuButtonDefault
+from aiogram.types import BotCommand, MenuButtonCommands
 
 from app.api_server import RateLimiter, create_api_app
 from app.bot import build_dispatcher
@@ -104,8 +104,14 @@ async def run() -> None:
     lb_task = asyncio.create_task(_leaderboard_sync_loop(lookup, stop_event))
 
     me = await bot.get_me()
-    await bot.delete_my_commands()
-    await bot.set_chat_menu_button(menu_button=MenuButtonDefault())
+    await bot.set_my_commands(
+        [
+            BotCommand(command="start", description="Главное меню"),
+            BotCommand(command="app", description="Приложение (окошко поверх игры)"),
+            BotCommand(command="tg", description="Режим Telegram (без установки)"),
+        ]
+    )
+    await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     logger.info("Starting @%s + HTTP API on http://%s:%d", me.username, settings.api_host, settings.api_port)
 
     try:
