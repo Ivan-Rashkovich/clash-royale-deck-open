@@ -24,8 +24,10 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Show Xcode version & validate plists
+        run: |
+          xcodebuild -version
+          plutil -lint ios/CRDeckOpen/Info.plist ios/CRDeckOpenBroadcast/Info.plist
 
       - name: Build CRDeckOpen-Full.ipa (PiP + ReplayKit auto-scan)
         working-directory: ios
