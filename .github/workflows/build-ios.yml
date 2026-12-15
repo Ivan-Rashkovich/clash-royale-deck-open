@@ -12,13 +12,13 @@ on:
       runner:
         description: "macOS runner pool"
         required: false
-        default: "macos-26-intel"
+        default: "macos-15"
         type: choice
         options:
+          - macos-15
+          - macos-26
           - macos-26-intel
           - macos-15-intel
-          - macos-26
-          - macos-15
 
 permissions:
   contents: write
@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
