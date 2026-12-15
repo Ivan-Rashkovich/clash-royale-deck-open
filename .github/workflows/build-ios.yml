@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
