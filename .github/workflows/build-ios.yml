@@ -12,11 +12,11 @@ on:
       runner:
         description: "macOS runner pool"
         required: false
-        default: "macos-15"
+        default: "macos-26"
         type: choice
         options:
-          - macos-15
           - macos-26
+          - macos-15
           - macos-26-intel
           - macos-15-intel
 
