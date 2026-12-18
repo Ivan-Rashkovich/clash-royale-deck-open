@@ -11,27 +11,42 @@ struct SampleBufferViewRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: SampleBufferHostView, context: Context) {}
 }
 
-struct BroadcastPickerView: UIViewRepresentable {
+final class BroadcastPickerTrigger {
+    weak var picker: RPSystemBroadcastPickerView?
+
+    func trigger() {
+        guard let picker else { return }
+        for subview in picker.subviews {
+            if let btn = subview as? UIButton {
+                btn.sendActions(for: .touchUpInside)
+                return
+            }
+        }
+    }
+}
+
+struct HiddenBroadcastPickerView: UIViewRepresentable {
+    let trigger: BroadcastPickerTrigger
+
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
-        let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 52, height: 52))
+        let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
         if let mainBundleID = Bundle.main.bundleIdentifier {
             picker.preferredExtension = mainBundleID + SharedConfig.broadcastBundleSuffix
         }
         picker.showsMicrophoneButton = false
-        for subview in picker.subviews {
-            if let btn = subview as? UIButton {
-                btn.imageView?.tintColor = .white
-            }
-        }
+        trigger.picker = picker
         return picker
     }
 
-    func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) {}
+    func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) {
+        trigger.picker = uiView
+    }
 }
 
 struct ContentView: View {
     @ObservedObject var controller: PiPDeckController
-    @State private var showConnectSheet = false
+    @State private var pickerTrigger = BroadcastPickerTrigger()
+    @State private var showSettingsSheet = false
     @State private var manualServer = ""
     @State private var manualToken = ""
     @State private var pasteAlertText: String?
@@ -41,9 +56,17 @@ struct ContentView: View {
             Color(red: 8/255, green: 10/255, blue: 15/255)
                 .ignoresSafeArea()
 
+            // Mounted invisible (not .hidden!) so our single main button can open Apple's broadcast sheet
+            if hasBroadcastExtension {
+                HiddenBroadcastPickerView(trigger: pickerTrigger)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+            }
+
             ScrollView {
                 VStack(spacing: 16) {
-                    // Header
+                    // Compact Header with online status + Settings gear
                     HStack {
                         Text("CR Deck Open")
                             .font(.system(size: 22, weight: .bold))
@@ -54,13 +77,26 @@ struct ContentView: View {
                                 .fill(controller.isConnected ? Color.green : Color.orange)
                                 .frame(width: 8, height: 8)
                             Text(controller.isConnected ? "ОНЛАЙН" : "НЕТ СВЯЗИ")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(controller.isConnected ? .green : .orange)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(Color(red: 18/255, green: 22/255, blue: 32/255))
                         .clipShape(Capsule())
+
+                        Button(action: {
+                            manualServer = controller.serverURL
+                            manualToken = controller.userToken
+                            showSettingsSheet = true
+                        }) {
+                            Image(systemName: "gearshape.fill")
+                                .font(.system(size: 16))
+                                .foregroundColor(Color(white: 0.72))
+                                .padding(8)
+                                .background(Color(red: 18/255, green: 22/255, blue: 32/255))
+                                .clipShape(Circle())
+                        }
                     }
                     .padding(.top, 8)
 
@@ -78,115 +114,86 @@ struct ContentView: View {
                         .foregroundColor(Color(white: 0.65))
                         .multilineTextAlignment(.center)
 
-                    // Primary PiP Button
-                    Button(action: { controller.togglePiP() }) {
-                        Text(controller.isPiPActive ? "Закрыть плавающее окошко" : "🪟 Открыть плавающее окошко (PiP)")
-                            .font(.system(size: 16, weight: .bold))
+                    // First-time onboarding: if not configured yet, show prominent Paste Key button
+                    if controller.serverURL.isEmpty || controller.userToken.isEmpty {
+                        Button(action: pasteFromClipboard) {
+                            Text("📋 Вставить ключ из @open_deck_bot")
+                                .font(.system(size: 16, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 16)
+                                .background(Color.white)
+                                .foregroundColor(.black)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    } else {
+                        // 2 Modes Selector
+                        if hasBroadcastExtension {
+                            VStack(spacing: 10) {
+                                Picker("Режим", selection: $controller.scannerMode) {
+                                    Text("👆 По кнопке ▶").tag("manual")
+                                    Text("🤖 Авто-скан").tag("auto")
+                                }
+                                .pickerStyle(.segmented)
+
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(controller.isScreenCaptured ? Color.green : Color.gray)
+                                        .frame(width: 7, height: 7)
+                                    Text(
+                                        controller.isScreenCaptured
+                                            ? "Захват экрана активен"
+                                            : (controller.scannerMode == "manual"
+                                                ? "В бою просто жми ▶ по центру окошка"
+                                                : "Сам ловит начало боя (⏸ в окошке = пауза)")
+                                    )
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Color(white: 0.65))
+                                    Spacer()
+                                }
+                            }
+                            .padding(14)
+                            .background(Color(red: 18/255, green: 22/255, blue: 32/255))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+
+                        // ONE Primary Action Button: starts capture (if needed) + opens floating PiP window!
+                        Button(action: {
+                            controller.primaryLaunchAction(
+                                hasBroadcastExtension: hasBroadcastExtension,
+                                triggerBroadcastPicker: { pickerTrigger.trigger() }
+                            )
+                        }) {
+                            Text(
+                                controller.isPiPActive
+                                    ? "Закрыть окошко"
+                                    : (hasBroadcastExtension && !controller.isScreenCaptured
+                                        ? "🪟 Запустить окошко и сканер"
+                                        : "🪟 Открыть плавающее окошко")
+                            )
+                            .font(.system(size: 17, weight: .bold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
+                            .padding(.vertical, 17)
                             .background(Color.white)
                             .foregroundColor(.black)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
+                        }
 
-                    // Native ReplayKit Scanner Card (included in Full build)
-                    if hasBroadcastExtension {
-                        VStack(spacing: 12) {
-                            HStack(spacing: 12) {
-                                BroadcastPickerView()
-                                    .frame(width: 48, height: 48)
-                                    .background(Color.red.opacity(0.9))
-                                    .clipShape(Circle())
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("Захват экрана (ReplayKit)")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(.white)
-                                    Text("1 раз нажми красную кнопку → «Начать вещание»")
-                                        .font(.system(size: 12))
-                                        .foregroundColor(Color(white: 0.65))
-                                }
-                                Spacer()
+                        if hasBroadcastExtension && !controller.isScreenCaptured && !controller.isPiPActive {
+                            Button(action: { controller.startPiPOnly() }) {
+                                Text("Открыть без захвата (для 2 тапов по спинке)")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundColor(Color(white: 0.52))
+                                    .padding(.top, 2)
                             }
-
-                            Picker("Режим сканера", selection: $controller.scannerMode) {
-                                Text("👆 По кнопке ▶ в окошке").tag("manual")
-                                Text("🤖 Авто-скан").tag("auto")
-                            }
-                            .pickerStyle(.segmented)
-
-                            Text(
-                                controller.scannerMode == "manual"
-                                    ? "Экономит батарею и не сканирует впустую: в начале боя просто нажми ▶ по центру плавающего окошка."
-                                    : "Ловит начало боя сам (не закрывай окошком ник соперника). Кнопка ⏸ в окошке ставит на паузу."
-                            )
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(white: 0.65))
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(14)
-                        .background(Color(red: 18/255, green: 22/255, blue: 32/255))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(Color(red: 38/255, green: 46/255, blue: 66/255), lineWidth: 1)
-                        )
-                    }
-
-                    // Quick Actions Row
-                    HStack(spacing: 10) {
-                        Button(action: pasteFromClipboard) {
-                            Text("📋 Вставить ключ")
-                                .font(.system(size: 14, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(Color(red: 18/255, green: 22/255, blue: 32/255))
-                                .foregroundColor(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-
-                        Button(action: { controller.sendTestFrame() }) {
-                            Text("🧪 Тест кадра")
-                                .font(.system(size: 14, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(Color(red: 18/255, green: 22/255, blue: 32/255))
-                                .foregroundColor(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                    }
-
-                    Button(action: {
-                        manualServer = controller.serverURL
-                        manualToken = controller.userToken
-                        showConnectSheet = true
-                    }) {
-                        Text("⚙️ Настройки сервера вручную")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(Color(white: 0.55))
-                            .padding(.top, 4)
                     }
 
                     if let msg = pasteAlertText {
                         Text(msg)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.green)
+                            .multilineTextAlignment(.center)
                     }
-
-                    // Short Guide
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Как пользоваться:")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(.white)
-                        Text("1. В @open_deck_bot скопируй ключ и нажми «📋 Вставить ключ».")
-                        Text("2. Включи вещание (красная кнопка) и нажми «🪟 Открыть плавающее окошко (PiP)».")
-                        Text("3. В начале боя нажми ▶ по центру окошка — 8 карт соперника появятся через ~2 сек, а звук игры сохранится!")
-                    }
-                    .font(.system(size: 13))
-                    .foregroundColor(Color(white: 0.65))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(Color(red: 18/255, green: 22/255, blue: 32/255))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
@@ -211,28 +218,36 @@ struct ContentView: View {
         } message: { pending in
             Text("Приложение подключится к серверу:\n\(pending.server)\n\nПодтверждай только если получил эту ссылку лично в @open_deck_bot.")
         }
-        .sheet(isPresented: $showConnectSheet) {
+        .sheet(isPresented: $showSettingsSheet) {
             NavigationStack {
                 Form {
-                    Section("Подключение к серверу") {
-                        TextField("http://192.168.1.158:8080", text: $manualServer)
+                    Section("Быстрые действия") {
+                        Button("📋 Вставить ключ из буфера обмена") {
+                            pasteFromClipboard()
+                            showSettingsSheet = false
+                        }
+                        Button("🧪 Отправить тестовый кадр в окошко") {
+                            controller.sendTestFrame()
+                            showSettingsSheet = false
+                        }
+                    }
+                    Section("Подключение вручную") {
+                        TextField("https://...", text: $manualServer)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         TextField("Персональный токен", text: $manualToken)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                    }
-                    Section {
                         Button("Сохранить и подключиться") {
                             controller.applyConnection(server: manualServer, token: manualToken)
-                            showConnectSheet = false
+                            showSettingsSheet = false
                         }
                     }
                 }
-                .navigationTitle("Сервер")
+                .navigationTitle("Настройки")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Закрыть") { showConnectSheet = false }
+                        Button("Закрыть") { showSettingsSheet = false }
                     }
                 }
             }

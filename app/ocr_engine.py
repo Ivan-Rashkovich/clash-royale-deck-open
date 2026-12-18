@@ -37,9 +37,9 @@ UI_NOISE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(r"^(5g|4g|lte|wi-?fi|\d{1,3}%)$", re.IGNORECASE),  # phone status bar
-    # Filter out text from our own floating PiP overlay if the user drags it over top-left HUD
+    # Filter out text from our own floating PiP overlay & iOS Game Mode top banner
     re.compile(
-        r".*(cr\s*deck\s*open|окошко|подключено|вещание|не\s+найден|пока\s+нет\s+в\s+базе|эл\.).*",
+        r".*(cr\s*deck\s*open|окошко|подключено|вещание|захват|не\s+найден|пока\s+нет\s+в\s+базе|эл\.|игрово[йе]?|game\s*mode).*",
         re.IGNORECASE,
     ),
 )

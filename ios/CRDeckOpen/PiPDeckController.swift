@@ -122,6 +122,7 @@ final class ScannerStateBox: @unchecked Sendable {
 final class PiPDeckController: NSObject, ObservableObject {
     @Published var isPiPActive: Bool = false
     @Published var isConnected: Bool = false
+    @Published var isScreenCaptured: Bool = UIScreen.main.isCaptured
     @Published var statusText: String = "Не подключено — вставь ключ из @open_deck_bot"
     @Published var currentImage: UIImage?
     @Published var serverURL: String = SharedConfig.serverURL
@@ -132,6 +133,7 @@ final class PiPDeckController: NSObject, ObservableObject {
             SharedConfig.scannerMode = scannerMode
             stateBox.setMode(scannerMode)
             isScannerPaused = false
+            syncModeToExtension()
             pipController?.invalidatePlaybackState()
         }
     }
@@ -147,15 +149,87 @@ final class PiPDeckController: NSObject, ObservableObject {
     private var replayBridge: LocalReplayBridge?
     private var isUploadingHUD: Bool = false
     private var oneShotTimeoutTask: Task<Void, Never>?
+    private var pendingAutoStartPiP: Bool = false
+    private var captureObserver: NSObjectProtocol?
 
     override init() {
         super.init()
         configureAudioSession()
         setupPiP()
         startReplayBridge()
+        observeScreenCapture()
         renderPlaceholder(title: "CR Deck Open", subtitle: SharedConfig.isConfigured ? "Подключаюсь к серверу…" : "Подключи бота в настройках")
         if SharedConfig.isConfigured {
             connect()
+        }
+    }
+
+    private func observeScreenCapture() {
+        isScreenCaptured = UIScreen.main.isCaptured
+        captureObserver = NotificationCenter.default.addObserver(
+            forName: UIScreen.capturedDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let captured = UIScreen.main.isCaptured
+                self.isScreenCaptured = captured
+                if captured {
+                    self.syncModeToExtension()
+                    if self.pendingAutoStartPiP && !self.isPiPActive {
+                        self.pendingAutoStartPiP = false
+                        // Small delay so Apple's broadcast picker sheet finishes dismissing before PiP starts
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        self.startPiPOnly()
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncModeToExtension() {
+        if scannerMode == "auto" {
+            SharedConfig.postDarwinNotification(
+                isScannerPaused ? SharedConfig.notifyModePaused : SharedConfig.notifyModeAuto
+            )
+        } else {
+            SharedConfig.postDarwinNotification(SharedConfig.notifyModeManual)
+        }
+    }
+
+    /// Single-button entry point:
+    /// - If PiP is active -> closes PiP.
+    /// - If broadcast extension exists and screen capture isn't active yet -> opens Apple's broadcast sheet,
+    ///   then automatically starts PiP the moment the user taps "Начать вещание"!
+    /// - Otherwise -> starts PiP immediately.
+    func primaryLaunchAction(hasBroadcastExtension: Bool, triggerBroadcastPicker: () -> Void) {
+        if isPiPActive {
+            pendingAutoStartPiP = false
+            togglePiP()
+            return
+        }
+        if hasBroadcastExtension && !UIScreen.main.isCaptured {
+            pendingAutoStartPiP = true
+            statusText = "Подтверди «Начать вещание» — окошко откроется само"
+            triggerBroadcastPicker()
+        } else {
+            startPiPOnly()
+        }
+    }
+
+    func startPiPOnly() {
+        pendingAutoStartPiP = false
+        configureAudioSession()
+        if let img = lastRenderedImage {
+            enqueueImage(img)
+        }
+        guard let pip = pipController else {
+            statusText = "PiP контроллер не готов"
+            return
+        }
+        if !pip.isPictureInPictureActive {
+            pip.startPictureInPicture()
         }
     }
 
@@ -183,9 +257,11 @@ final class PiPDeckController: NSObject, ObservableObject {
             let paused = !playing
             isScannerPaused = paused
             stateBox.setAutoPaused(paused)
+            syncModeToExtension()
             if !paused {
                 // Immediately scan once on resume
                 stateBox.requestOneShotScan()
+                SharedConfig.postDarwinNotification(SharedConfig.notifyScanNow)
                 statusText = "🤖 Авто-скан возобновлён"
             } else {
                 stateBox.clearOneShotScan()
@@ -197,22 +273,30 @@ final class PiPDeckController: NSObject, ObservableObject {
 
     func triggerOneShotScan() {
         oneShotTimeoutTask?.cancel()
+        if !UIScreen.main.isCaptured {
+            stateBox.clearOneShotScan()
+            pipController?.invalidatePlaybackState()
+            statusText = "Захват экрана выключен — нажми «Открыть окошко» в приложении"
+            renderPlaceholder(
+                title: "Захват выключен",
+                subtitle: "Открой CR Deck Open и нажми «Открыть окошко»"
+            )
+            return
+        }
+
         stateBox.requestOneShotScan()
+        SharedConfig.postDarwinNotification(SharedConfig.notifyScanNow)
         pipController?.invalidatePlaybackState()
         statusText = "🔍 Сканирую экран…"
 
-        // If ReplayKit broadcast wasn't started yet, reset ▶ button after 2.5s and tell the user in PiP
+        // Safety reset if the screen was completely frozen and produced no video frames for 4.5s
         oneShotTimeoutTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
             guard !Task.isCancelled, let self else { return }
             if self.stateBox.isOneShotPending() {
                 self.stateBox.clearOneShotScan()
                 self.pipController?.invalidatePlaybackState()
-                self.statusText = "Сначала включи вещание (красная кнопка в приложении)"
-                self.renderPlaceholder(
-                    title: "Вещание не включено",
-                    subtitle: "Нажми красную кнопку в приложении CR Deck Open"
-                )
+                self.statusText = "Попробуй нажать ▶ ещё раз на арене"
             }
         }
     }
@@ -564,7 +648,10 @@ extension PiPDeckController: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         Task { @MainActor in
             self.isPiPActive = true
-            self.statusText = "Окошко активно • Заходи в Clash Royale!"
+            self.statusText = self.scannerMode == "manual"
+                ? "Окошко активно • В бою жми ▶ по центру"
+                : "Окошко активно • Авто-скан включён"
+            pictureInPictureController.invalidatePlaybackState()
             if let img = self.lastRenderedImage {
                 self.enqueueImage(img)
             }

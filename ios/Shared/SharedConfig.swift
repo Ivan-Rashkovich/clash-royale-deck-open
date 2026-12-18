@@ -1,11 +1,16 @@
 import Foundation
 
-/// Shared configuration between CRDeckOpen (main app) and CRDeckOpenBroadcast (ReplayKit extension).
-/// Uses App Group UserDefaults when available, with automatic fallback to UserDefaults.standard
-/// so free Apple ID sideloading (where App Groups may be stripped) never crashes.
+/// Shared configuration & zero-overhead Darwin notification names between CRDeckOpen (main app)
+/// and CRDeckOpenBroadcast (ReplayKit extension).
 final class SharedConfig {
     static let appGroupID = "group.com.crdeckopen.app"
     static let broadcastBundleSuffix = ".broadcast"
+
+    // Cross-process Darwin notification names (0 bytes RAM, works even without App Groups!)
+    static let notifyScanNow = "com.crdeckopen.notify.scan"
+    static let notifyModeManual = "com.crdeckopen.notify.mode.manual"
+    static let notifyModeAuto = "com.crdeckopen.notify.mode.auto"
+    static let notifyModePaused = "com.crdeckopen.notify.mode.paused"
 
     private static let serverKey = "crdeck_server_url"
     private static let tokenKey = "crdeck_user_token"
@@ -59,6 +64,17 @@ final class SharedConfig {
 
     static var isConfigured: Bool {
         !serverURL.isEmpty && !userToken.isEmpty
+    }
+
+    static func postDarwinNotification(_ name: String) {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(
+            center,
+            CFNotificationName(name as CFString),
+            nil,
+            nil,
+            true
+        )
     }
 
     /// Allow HTTPS anywhere, and plaintext HTTP ONLY for private local-network Wi-Fi testing.
