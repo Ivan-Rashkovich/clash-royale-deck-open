@@ -10,6 +10,28 @@ from typing import Any
 import aiosqlite
 
 
+_CONFUSABLES_TABLE = str.maketrans(
+    {
+        "ρ": "p",
+        "α": "a",
+        "υ": "u",
+        "∂": "d",
+        "ѕ": "s",
+        "є": "e",
+        "σ": "o",
+        "τ": "t",
+        "κ": "k",
+        "ν": "v",
+        "χ": "x",
+        "ω": "w",
+        "ι": "i",
+        "ℓ": "l",
+        "ø": "o",
+        "ß": "b",
+    }
+)
+
+
 def normalize_name(text: str) -> str:
     """Normalize stylized Unicode fonts and whitespace for resilient matching."""
     if not text:
@@ -19,7 +41,7 @@ def normalize_name(text: str) -> str:
     cleaned = "".join(
         ch for ch in norm if unicodedata.category(ch) not in ("Cf", "Cc", "Mn")
     )
-    return " ".join(cleaned.lower().split())
+    return " ".join(cleaned.lower().translate(_CONFUSABLES_TABLE).split())
 
 
 class Database:

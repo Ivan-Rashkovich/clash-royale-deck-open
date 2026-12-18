@@ -241,8 +241,13 @@ class LookupService:
                 break
 
         # Fallback: if OCR merged a 2-word clan name without space (e.g. ASSASSINSCREED),
-        # probe all plausible 2-word splits in parallel — garbage splits return 0 clans, real split hits!
-        if len(clans_by_tag) < 5:
+        # probe all plausible 2-word splits ONLY if we did NOT already find an exact clan match!
+        q_clean_lower = (query.clan_name or "").strip().lower()
+        has_exact_clan = any(
+            (c.get("name") or "").strip().lower() == q_clean_lower
+            for c in clans_by_tag.values()
+        )
+        if not has_exact_clan and len(clans_by_tag) < 5:
             splits = _space_split_candidates(query.clan_name)
             if splits:
                 split_sem = asyncio.Semaphore(8)
@@ -264,18 +269,34 @@ class LookupService:
         if not clans_by_tag:
             return []
 
+        def _clan_similarity(q_clan: str, c_name: str) -> float:
+            s1 = _name_similarity(q_clan, c_name)
+            # Also compare without spaces so "ASSASSINSCREED" == "ASSASSINS CREED" (100%)
+            q_nosp = normalize_name(q_clan).replace(" ", "")
+            c_nosp = normalize_name(c_name).replace(" ", "")
+            s2 = fuzz.ratio(q_nosp, c_nosp) if (q_nosp and c_nosp) else 0.0
+            return max(s1, s2)
+
+        # Reject unrelated substring clans (e.g. "nda" returned by split "Amigosleye nda")
+        filtered_clans = [
+            c for c in clans_by_tag.values()
+            if _clan_similarity(query.clan_name or "", c.get("name", "")) >= 68.0
+        ]
+        if not filtered_clans:
+            return []
+
         def _clan_rank_key(clan: dict[str, Any]) -> tuple[int, float, int, int]:
             cname = clan.get("name", "")
             q = (query.clan_name or "").strip()
             exact_case = 2 if cname == q else (1 if cname.lower() == q.lower() else 0)
-            sim = _name_similarity(q, cname)
+            sim = _clan_similarity(q, cname)
             clan_score = int(clan.get("clanScore") or 0)
             members_cnt = int(clan.get("members") or 0)
             return (exact_case, sim, clan_score, members_cnt)
 
         # Rank all returned clans (exact case + active clanScore first!)
         scored_clans = sorted(
-            clans_by_tag.values(),
+            filtered_clans,
             key=_clan_rank_key,
             reverse=True,
         )
@@ -293,8 +314,12 @@ class LookupService:
             batch_results: list[_Candidate] = []
             for clan, members in zip(clans_batch, members_batch):
                 cname = clan.get("name", "")
-                clan_sim = _name_similarity(query.clan_name or "", cname)
+                clan_sim = _clan_similarity(query.clan_name or "", cname)
                 exact_clan_bonus = 6.0 if cname == (query.clan_name or "").strip() else 0.0
+                q_norm = normalize_name(query.player_name or "")
+                allow_token_submatch = (
+                    len(scored_clans) <= 3 and clan_sim >= 92.0 and len(q_norm) >= 2
+                )
 
                 for m in members:
                     m_tag = m.get("tag")
@@ -305,9 +330,13 @@ class LookupService:
 
                     if query.player_name:
                         name_sim = _name_similarity(query.player_name, m_name)
-                        # Strict threshold so unrelated players in common clans never win
                         if name_sim < 72.0:
-                            continue
+                            # Inside an exact unique clan, match stylized nicknames when OCR read a clean token (e.g. "tm" in "ραиυ∂10ѕ ™❤️")
+                            m_tokens = re.findall(r"[a-z0-9]+", normalize_name(m_name))
+                            if allow_token_submatch and q_norm in m_tokens:
+                                name_sim = 76.0
+                            else:
+                                continue
                     else:
                         name_sim = 50.0
 
