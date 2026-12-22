@@ -111,6 +111,30 @@ def _space_split_candidates(clan_name: str) -> list[str]:
     return [f"{s[:i]} {s[i:]}" for i in range(3, len(s) - 2)]
 
 
+def _extract_clan_tag_candidates(clan_name: str) -> list[str]:
+    """Extract direct clan tags from Supercell-renamed clans like 'Clan #QJ9V90G8' (fixing OCR O -> Q/0)."""
+    m = re.search(r"#([0-9A-Za-z]{4,12})", clan_name)
+    if not m:
+        return []
+    raw = m.group(1).upper().replace("I", "L").replace("1", "L").replace("B", "8")
+    candidates: list[str] = []
+
+    def _add(t: str) -> None:
+        tag = f"#{t}"
+        if tag not in candidates:
+            candidates.append(tag)
+
+    if "O" in raw:
+        # Supercell font renders 'Q' very similarly to 'O' (especially as the leading character)
+        _add(raw.replace("O", "Q"))
+        _add(raw.replace("O", "0"))
+        if raw.startswith("O"):
+            _add("Q" + raw[1:].replace("O", "0"))
+    else:
+        _add(raw)
+    return candidates[:4]
+
+
 class LookupService:
     def __init__(self, cr: ClashRoyaleClient, db: Database) -> None:
         self.cr = cr
@@ -224,6 +248,49 @@ class LookupService:
 
     async def _search_via_clan(self, query: LookupQuery) -> list[_Candidate]:
         assert query.clan_name is not None
+
+        # Fast path: Supercell-renamed clans literally contain their own tag (e.g. "Clan #QJ9V90G8")
+        direct_tags = _extract_clan_tag_candidates(query.clan_name)
+        if direct_tags:
+            tag_members = await asyncio.gather(
+                *(self._safe_get_members(t) for t in direct_tags),
+                return_exceptions=False,
+            )
+            direct_results: list[_Candidate] = []
+            q_norm = normalize_name(query.player_name or "")
+            for ctag, members in zip(direct_tags, tag_members):
+                if not members:
+                    continue
+                for m in members:
+                    m_tag = m.get("tag")
+                    m_name = m.get("name", "")
+                    m_trophies = int(m.get("trophies") or 0)
+                    if not m_tag:
+                        continue
+                    if query.player_name:
+                        name_sim = _name_similarity(query.player_name, m_name)
+                        if name_sim < 68.0:
+                            m_tokens = re.findall(r"[a-z0-9]+", normalize_name(m_name))
+                            if len(q_norm) >= 2 and q_norm in m_tokens:
+                                name_sim = 76.0
+                            else:
+                                continue
+                    else:
+                        name_sim = 50.0
+                    exact_bonus = 10.0 if (query.player_name and normalize_name(m_name) == q_norm) else 0.0
+                    direct_results.append(
+                        _Candidate(
+                            tag=m_tag,
+                            name=m_name,
+                            clan_name=f"Clan {ctag}",
+                            trophies=m_trophies,
+                            score=name_sim * 0.78 + 22.0 + 6.0 + exact_bonus,
+                        )
+                    )
+            if direct_results:
+                direct_results.sort(key=lambda x: x.score, reverse=True)
+                return direct_results
+
         variants = _clan_search_variants(query.clan_name)
         clans_by_tag: dict[str, dict[str, Any]] = {}
 
